@@ -1,0 +1,647 @@
+// ICM Resource & Equipment Scheduler — Unified Database Adapter
+// Switches seamlessly between:
+//  - LocalDemoAdapter (localStorage, zero network requests, works offline)
+//  - SupabaseAdapter (PostgreSQL + Auth + RLS + Edge Functions)
+//    Note: @supabase/supabase-js is dynamically imported ONLY when configured.
+
+import { createDemoSeedData } from "./seed-data.js";
+
+function generateUUID() {
+  if (typeof crypto !== "undefined" && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function enrichReservations(reservations, profiles, resources) {
+  const profileMap = new Map(profiles.map((p) => [p.id, p]));
+  const resourceMap = new Map(resources.map((r) => [r.id, r]));
+  return reservations.map((res) => {
+    const owner = profileMap.get(res.user_id);
+    const resource = resourceMap.get(res.resource_id);
+    return {
+      ...res,
+      user_name: owner?.full_name || res.user_name || (res.booking_type === "maintenance" ? "Admin Maintenance" : "Reserved"),
+      user_email: owner?.email || res.user_email || "",
+      pi_or_group: owner?.pi_or_group || res.pi_or_group || "",
+      resource_name: resource?.name || res.resource_name || "Resource",
+      resource_category: resource?.category || res.resource_category || "instrument",
+      resource_location: resource?.location || res.resource_location || "",
+    };
+  });
+}
+
+// ============================================================================
+// 1. Local Demo Adapter (localStorage)
+// ============================================================================
+function createLocalDemoAdapter(config) {
+  const key = config.DEMO_STORAGE_KEY || "icm_booking_demo_v1";
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.resources) && Array.isArray(parsed.profiles)) {
+          return parsed;
+        }
+      }
+    } catch {
+      // Fallback to fresh seed if localStorage is unavailable or corrupt
+    }
+    const seed = createDemoSeedData();
+    saveState(seed);
+    return seed;
+  }
+
+  function saveState(state) {
+    try {
+      localStorage.setItem(key, JSON.stringify(state));
+    } catch {
+      // Ignore quota errors in restricted browsing contexts
+    }
+  }
+
+  function buildSnapshot(state) {
+    const currentUser =
+      state.currentUserId
+        ? state.profiles.find((p) => p.id === state.currentUserId) || null
+        : null;
+    const resources = [...state.resources].sort(
+      (a, b) => Number(a.sort_order || 100) - Number(b.sort_order || 100)
+    );
+    const reservations = enrichReservations(state.reservations, state.profiles, resources);
+    const announcements = [...state.announcements].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    });
+    return {
+      isDemoMode: true,
+      currentUser,
+      profiles: [...state.profiles],
+      resources,
+      resourcePermissions: [...state.resource_permissions],
+      reservations,
+      announcements,
+      systemSettings: { ...state.system_settings },
+    };
+  }
+
+  return {
+    isDemoMode: true,
+
+    async init() {
+      return buildSnapshot(loadState());
+    },
+
+    async loadAll() {
+      return buildSnapshot(loadState());
+    },
+
+    async resetDemoData() {
+      const seed = createDemoSeedData();
+      saveState(seed);
+      return buildSnapshot(seed);
+    },
+
+    async switchDemoUser(userId) {
+      const state = loadState();
+      state.currentUserId = userId || null;
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async signIn(email, _password) {
+      const state = loadState();
+      const norm = String(email || "").trim().toLowerCase();
+      const user = state.profiles.find((p) => p.email.toLowerCase() === norm);
+      if (!user) {
+        throw new Error("In Demo Mode, enter a demo user email or use the quick switcher in the top ribbon.");
+      }
+      state.currentUserId = user.id;
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async signUp({ email, full_name, pi_or_group, department_or_role, phone }) {
+      const state = loadState();
+      const norm = String(email || "").trim().toLowerCase();
+      if (!norm) throw new Error("Email is required.");
+      if (state.profiles.some((p) => p.email.toLowerCase() === norm)) {
+        throw new Error("An account with this email already exists.");
+      }
+      const allowed = state.system_settings?.allowed_email_domains || [];
+      if (allowed.length > 0) {
+        const domain = norm.split("@")[1] || "";
+        if (!allowed.map((d) => d.toLowerCase().trim()).includes(domain)) {
+          throw new Error(`Email domain "${domain}" is not allowed (allowed: ${allowed.join(", ")}).`);
+        }
+      }
+      const newProfile = {
+        id: generateUUID(),
+        email: norm,
+        full_name: String(full_name || norm.split("@")[0]).trim(),
+        pi_or_group: String(pi_or_group || "").trim(),
+        department_or_role: String(department_or_role || "").trim(),
+        phone: String(phone || "").trim(),
+        role: "user",
+        approval_status: state.system_settings?.require_admin_approval ? "pending" : "approved",
+        weekly_quota_hours_override: null,
+        created_at: new Date().toISOString(),
+      };
+      state.profiles.push(newProfile);
+      state.currentUserId = newProfile.id;
+      saveState(state);
+      return { snapshot: buildSnapshot(state), needsEmailConfirm: false };
+    },
+
+    async signOut() {
+      const state = loadState();
+      state.currentUserId = null;
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async createReservation(payload) {
+      const state = loadState();
+      const nowIso = new Date().toISOString();
+      const row = {
+        id: generateUUID(),
+        resource_id: payload.resource_id,
+        user_id: payload.user_id,
+        booking_type: payload.booking_type || "reservation",
+        title: String(payload.title || "").trim(),
+        project_or_grant: String(payload.project_or_grant || "").trim(),
+        notes: String(payload.notes || "").trim(),
+        start_time: payload.start_time,
+        end_time: payload.end_time,
+        status: "confirmed",
+        reminder_sent: false,
+        created_at: nowIso,
+        updated_at: nowIso,
+      };
+      state.reservations.push(row);
+      saveState(state);
+      return { row, snapshot: buildSnapshot(state) };
+    },
+
+    async updateReservation(id, patch) {
+      const state = loadState();
+      const idx = state.reservations.findIndex((r) => r.id === id);
+      if (idx === -1) throw new Error("Reservation not found.");
+      state.reservations[idx] = {
+        ...state.reservations[idx],
+        ...patch,
+        updated_at: new Date().toISOString(),
+      };
+      saveState(state);
+      return { row: state.reservations[idx], snapshot: buildSnapshot(state) };
+    },
+
+    async cancelReservation(id) {
+      return this.updateReservation(id, { status: "cancelled" });
+    },
+
+    async deleteReservation(id) {
+      const state = loadState();
+      state.reservations = state.reservations.filter((r) => r.id !== id);
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async updateProfile(id, patch) {
+      const state = loadState();
+      const idx = state.profiles.findIndex((p) => p.id === id);
+      if (idx === -1) throw new Error("Profile not found.");
+      state.profiles[idx] = { ...state.profiles[idx], ...patch };
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async setUserPermissions(userId, resourceIds, grantedBy) {
+      const state = loadState();
+      state.resource_permissions = state.resource_permissions.filter((p) => p.user_id !== userId);
+      const nowIso = new Date().toISOString();
+      for (const rid of resourceIds) {
+        state.resource_permissions.push({
+          id: generateUUID(),
+          resource_id: rid,
+          user_id: userId,
+          granted_by: grantedBy || null,
+          granted_at: nowIso,
+        });
+      }
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async setResourceAuthorizedUsers(resourceId, userIds, grantedBy) {
+      const state = loadState();
+      state.resource_permissions = state.resource_permissions.filter(
+        (p) => p.resource_id !== resourceId
+      );
+      const nowIso = new Date().toISOString();
+      for (const uid of userIds) {
+        state.resource_permissions.push({
+          id: generateUUID(),
+          resource_id: resourceId,
+          user_id: uid,
+          granted_by: grantedBy || null,
+          granted_at: nowIso,
+        });
+      }
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async saveResource(payload) {
+      const state = loadState();
+      if (payload.id) {
+        const idx = state.resources.findIndex((r) => r.id === payload.id);
+        if (idx === -1) throw new Error("Resource not found.");
+        state.resources[idx] = { ...state.resources[idx], ...payload };
+      } else {
+        state.resources.push({
+          ...payload,
+          id: generateUUID(),
+          created_at: new Date().toISOString(),
+        });
+      }
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async deleteResource(id) {
+      const state = loadState();
+      state.resources = state.resources.filter((r) => r.id !== id);
+      state.reservations = state.reservations.filter((r) => r.resource_id !== id);
+      state.resource_permissions = state.resource_permissions.filter((p) => p.resource_id !== id);
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async saveAnnouncement(payload) {
+      const state = loadState();
+      if (payload.id) {
+        const idx = state.announcements.findIndex((a) => a.id === payload.id);
+        if (idx === -1) throw new Error("Announcement not found.");
+        state.announcements[idx] = { ...state.announcements[idx], ...payload };
+      } else {
+        state.announcements.push({
+          ...payload,
+          id: generateUUID(),
+          created_at: new Date().toISOString(),
+        });
+      }
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async deleteAnnouncement(id) {
+      const state = loadState();
+      state.announcements = state.announcements.filter((a) => a.id !== id);
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
+    async saveSystemSettings(patch) {
+      const state = loadState();
+      state.system_settings = {
+        ...state.system_settings,
+        ...patch,
+        id: 1,
+        updated_at: new Date().toISOString(),
+      };
+      saveState(state);
+      return buildSnapshot(state);
+    },
+  };
+}
+
+// ============================================================================
+// 2. Supabase Adapter (Production PostgreSQL + Auth + RLS)
+// ============================================================================
+function createSupabaseAdapter(config) {
+  let clientPromise = null;
+
+  async function getClient() {
+    if (!clientPromise) {
+      clientPromise = import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm").then(
+        ({ createClient }) => createClient(config.SUPABASE_URL, config.SUPABASE_ANON_KEY)
+      );
+    }
+    return clientPromise;
+  }
+
+  async function notifyEmail(client, body, enabled) {
+    if (!enabled) return;
+    try {
+      await client.functions.invoke("booking-notifications", { body });
+    } catch {
+      // Email notifications are best-effort and never block booking flows
+    }
+  }
+
+  async function loadAll() {
+    const supabase = await getClient();
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    const [settingsRes, resourcesRes, announcementsRes, reservationsRes] = await Promise.all([
+      supabase.from("system_settings").select("*").eq("id", 1).maybeSingle(),
+      supabase.from("resources").select("*").order("sort_order", { ascending: true }),
+      supabase
+        .from("announcements")
+        .select("*")
+        .order("pinned", { ascending: false })
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("reservations")
+        .select("*")
+        .order("start_time", { ascending: true }),
+    ]);
+
+    if (resourcesRes.error) throw resourcesRes.error;
+    if (reservationsRes.error) throw reservationsRes.error;
+
+    let profiles = [];
+    let resourcePermissions = [];
+    let currentUser = null;
+
+    if (session?.user) {
+      const [profilesRes, permsRes] = await Promise.all([
+        supabase.from("profiles").select("*").order("full_name", { ascending: true }),
+        supabase.from("resource_permissions").select("*"),
+      ]);
+      if (profilesRes.error) throw profilesRes.error;
+      if (permsRes.error) throw permsRes.error;
+      profiles = profilesRes.data || [];
+      resourcePermissions = permsRes.data || [];
+      currentUser = profiles.find((p) => p.id === session.user.id) || null;
+    }
+
+    const resources = resourcesRes.data || [];
+    const reservations = enrichReservations(reservationsRes.data || [], profiles, resources);
+    const systemSettings = settingsRes.data || {
+      id: 1,
+      org_name: config.ORG_NAME,
+      org_subtitle: config.ORG_SUBTITLE,
+      allowed_email_domains: [],
+      global_weekly_quota_hours: 20.0,
+      require_admin_approval: true,
+      allow_public_schedule_view: true,
+      email_notifications_enabled: false,
+    };
+
+    return {
+      isDemoMode: false,
+      currentUser,
+      profiles,
+      resources,
+      resourcePermissions,
+      reservations,
+      announcements: announcementsRes.data || [],
+      systemSettings,
+    };
+  }
+
+  return {
+    isDemoMode: false,
+
+    async init() {
+      return loadAll();
+    },
+
+    async loadAll() {
+      return loadAll();
+    },
+
+    async resetDemoData() {
+      return loadAll();
+    },
+
+    async switchDemoUser() {
+      return loadAll();
+    },
+
+    async signIn(email, password) {
+      const supabase = await getClient();
+      const { error } = await supabase.auth.signInWithPassword({
+        email: String(email || "").trim(),
+        password: String(password || ""),
+      });
+      if (error) throw error;
+      return loadAll();
+    },
+
+    async signUp({ email, password, full_name, pi_or_group, department_or_role, phone }) {
+      const supabase = await getClient();
+      const { data, error } = await supabase.auth.signUp({
+        email: String(email || "").trim(),
+        password: String(password || ""),
+        options: {
+          emailRedirectTo: window.location.origin + window.location.pathname,
+          data: {
+            full_name: String(full_name || "").trim(),
+            pi_or_group: String(pi_or_group || "").trim(),
+            department_or_role: String(department_or_role || "").trim(),
+            phone: String(phone || "").trim(),
+          },
+        },
+      });
+      if (error) throw error;
+      const needsEmailConfirm = !data.session;
+      const snapshot = await loadAll();
+      return { snapshot, needsEmailConfirm };
+    },
+
+    async signOut() {
+      const supabase = await getClient();
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
+      return loadAll();
+    },
+
+    async createReservation(payload, emailEnabled = false) {
+      const supabase = await getClient();
+      const { data, error } = await supabase
+        .from("reservations")
+        .insert({
+          resource_id: payload.resource_id,
+          user_id: payload.user_id,
+          booking_type: payload.booking_type || "reservation",
+          title: String(payload.title || "").trim(),
+          project_or_grant: String(payload.project_or_grant || "").trim(),
+          notes: String(payload.notes || "").trim(),
+          start_time: payload.start_time,
+          end_time: payload.end_time,
+          status: "confirmed",
+        })
+        .select("*")
+        .single();
+      if (error) throw error;
+      if (data.booking_type === "reservation") {
+        notifyEmail(
+          supabase,
+          { action: "booking_confirmed", reservation_id: data.id },
+          emailEnabled
+        );
+      }
+      return { row: data, snapshot: await loadAll() };
+    },
+
+    async updateReservation(id, patch) {
+      const supabase = await getClient();
+      const { data, error } = await supabase
+        .from("reservations")
+        .update(patch)
+        .eq("id", id)
+        .select("*")
+        .single();
+      if (error) throw error;
+      return { row: data, snapshot: await loadAll() };
+    },
+
+    async cancelReservation(id, emailEnabled = false) {
+      const supabase = await getClient();
+      const { data, error } = await supabase
+        .from("reservations")
+        .update({ status: "cancelled" })
+        .eq("id", id)
+        .select("*")
+        .single();
+      if (error) throw error;
+      if (data.booking_type === "reservation") {
+        notifyEmail(
+          supabase,
+          { action: "booking_cancelled", reservation_id: data.id },
+          emailEnabled
+        );
+      }
+      return { row: data, snapshot: await loadAll() };
+    },
+
+    async deleteReservation(id) {
+      const supabase = await getClient();
+      const { error } = await supabase.from("reservations").delete().eq("id", id);
+      if (error) throw error;
+      return loadAll();
+    },
+
+    async updateProfile(id, patch, notifyApproved = false, emailEnabled = false) {
+      const supabase = await getClient();
+      const { error } = await supabase.from("profiles").update(patch).eq("id", id);
+      if (error) throw error;
+      if (notifyApproved && patch.approval_status === "approved") {
+        notifyEmail(supabase, { action: "account_approved", user_id: id }, emailEnabled);
+      }
+      return loadAll();
+    },
+
+    async setUserPermissions(userId, resourceIds, grantedBy) {
+      const supabase = await getClient();
+      const { error: delErr } = await supabase
+        .from("resource_permissions")
+        .delete()
+        .eq("user_id", userId);
+      if (delErr) throw delErr;
+      if (resourceIds.length > 0) {
+        const rows = resourceIds.map((resource_id) => ({
+          resource_id,
+          user_id: userId,
+          granted_by: grantedBy || null,
+        }));
+        const { error: insErr } = await supabase.from("resource_permissions").insert(rows);
+        if (insErr) throw insErr;
+      }
+      return loadAll();
+    },
+
+    async setResourceAuthorizedUsers(resourceId, userIds, grantedBy) {
+      const supabase = await getClient();
+      const { error: delErr } = await supabase
+        .from("resource_permissions")
+        .delete()
+        .eq("resource_id", resourceId);
+      if (delErr) throw delErr;
+      if (userIds.length > 0) {
+        const rows = userIds.map((user_id) => ({
+          resource_id: resourceId,
+          user_id,
+          granted_by: grantedBy || null,
+        }));
+        const { error: insErr } = await supabase.from("resource_permissions").insert(rows);
+        if (insErr) throw insErr;
+      }
+      return loadAll();
+    },
+
+    async saveResource(payload) {
+      const supabase = await getClient();
+      const clean = { ...payload };
+      if (clean.id) {
+        const id = clean.id;
+        delete clean.id;
+        const { error } = await supabase.from("resources").update(clean).eq("id", id);
+        if (error) throw error;
+      } else {
+        delete clean.id;
+        const { error } = await supabase.from("resources").insert(clean);
+        if (error) throw error;
+      }
+      return loadAll();
+    },
+
+    async deleteResource(id) {
+      const supabase = await getClient();
+      const { error } = await supabase.from("resources").delete().eq("id", id);
+      if (error) throw error;
+      return loadAll();
+    },
+
+    async saveAnnouncement(payload) {
+      const supabase = await getClient();
+      const clean = { ...payload };
+      if (clean.id) {
+        const id = clean.id;
+        delete clean.id;
+        const { error } = await supabase.from("announcements").update(clean).eq("id", id);
+        if (error) throw error;
+      } else {
+        delete clean.id;
+        const { error } = await supabase.from("announcements").insert(clean);
+        if (error) throw error;
+      }
+      return loadAll();
+    },
+
+    async deleteAnnouncement(id) {
+      const supabase = await getClient();
+      const { error } = await supabase.from("announcements").delete().eq("id", id);
+      if (error) throw error;
+      return loadAll();
+    },
+
+    async saveSystemSettings(patch) {
+      const supabase = await getClient();
+      const { error } = await supabase
+        .from("system_settings")
+        .update({ ...patch, updated_at: new Date().toISOString() })
+        .eq("id", 1);
+      if (error) throw error;
+      return loadAll();
+    },
+  };
+}
+
+export function createBookingDB(config) {
+  const hasSupabase =
+    Boolean(String(config.SUPABASE_URL || "").trim()) &&
+    Boolean(String(config.SUPABASE_ANON_KEY || "").trim());
+  return hasSupabase ? createSupabaseAdapter(config) : createLocalDemoAdapter(config);
+}

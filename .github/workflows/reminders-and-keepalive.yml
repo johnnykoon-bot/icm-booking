@@ -1,0 +1,40 @@
+name: Supabase Keep-Alive & Booking Reminders
+
+on:
+  schedule:
+    # Runs every 30 minutes to dispatch due 2-hour reminders and keep free Supabase awake
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+jobs:
+  keepalive_and_reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase to prevent free-tier pause
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "SUPABASE_URL or SUPABASE_ANON_KEY secret is not configured yet. Skipping keep-alive."
+            exit 0
+          fi
+          curl -fsS "${SUPABASE_URL%/}/rest/v1/system_settings?select=id" \
+            -H "apikey: ${SUPABASE_ANON_KEY}" \
+            > /dev/null
+          echo "Supabase keep-alive ping succeeded."
+
+      - name: Trigger upcoming booking reminder emails
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$CRON_SECRET" ]; then
+            echo "SUPABASE_URL or CRON_SECRET secret is not configured yet. Skipping reminder dispatch."
+            exit 0
+          fi
+          curl -fsS -X POST "${SUPABASE_URL%/}/functions/v1/booking-notifications" \
+            -H "Content-Type: application/json" \
+            -H "x-cron-secret: ${CRON_SECRET}" \
+            -d '{"action":"send_due_reminders"}'
+          echo ""

@@ -1,0 +1,372 @@
+// Supabase Edge Function: booking-notifications
+// Handles transactional emails (booking confirmed/cancelled, account approved)
+// and scheduled reminder sweeps via Resend (https://resend.com).
+//
+// Deploy with:
+//   supabase functions deploy booking-notifications
+// Required secrets (optional — returns graceful 200 if RESEND_API_KEY is unset):
+//   supabase secrets set RESEND_API_KEY=re_xxxxxxxxx
+//   supabase secrets set FROM_EMAIL="ICM Scheduler <bookings@yourdomain.edu.hk>"
+//   supabase secrets set CRON_SECRET=some-long-random-string
+
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type, x-cron-secret",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+const TIMEZONE = "Asia/Hong_Kong";
+
+function jsonResponse(body: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function formatHKT(iso: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-HK", {
+      timeZone: TIMEZONE,
+      weekday: "short",
+      year: "numeric",
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(iso)) + " HKT";
+  } catch {
+    return iso;
+  }
+}
+
+async function sendResendEmail(params: {
+  apiKey: string;
+  from: string;
+  to: string[];
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${params.apiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from: params.from,
+      to: params.to,
+      subject: params.subject,
+      html: params.html,
+      text: params.text,
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    return { ok: false, error: `Resend HTTP ${res.status}: ${errText}` };
+  }
+  return { ok: true };
+}
+
+function buildBookingEmail(
+  kind: "confirmed" | "cancelled" | "reminder",
+  data: {
+    title: string;
+    resourceName: string;
+    location: string;
+    startTime: string;
+    endTime: string;
+    userName: string;
+    piOrGroup: string;
+    notes: string;
+  },
+) {
+  const subjectMap = {
+    confirmed: `Booking Confirmed: ${data.resourceName} (${formatHKT(data.startTime)})`,
+    cancelled: `Booking Cancelled: ${data.resourceName} (${formatHKT(data.startTime)})`,
+    reminder: `Upcoming Booking Reminder: ${data.resourceName} (${formatHKT(data.startTime)})`,
+  };
+  const headingMap = {
+    confirmed: "Your reservation is confirmed",
+    cancelled: "A reservation has been cancelled",
+    reminder: "Reminder: your reservation starts soon",
+  };
+
+  const startLabel = formatHKT(data.startTime);
+  const endLabel = formatHKT(data.endTime);
+
+  const text = [
+    headingMap[kind],
+    "",
+    `Title: ${data.title}`,
+    `Resource: ${data.resourceName}${data.location ? ` (${data.location})` : ""}`,
+    `Start: ${startLabel}`,
+    `End: ${endLabel}`,
+    `Booked By: ${data.userName}${data.piOrGroup ? ` — ${data.piOrGroup}` : ""}`,
+    data.notes ? `Notes: ${data.notes}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0f172a; max-width: 560px; margin: 0 auto;">
+      <div style="background: #0f766e; color: #ffffff; padding: 16px 20px; border-radius: 8px 8px 0 0;">
+        <h2 style="margin: 0; font-size: 18px;">${escapeHtml(headingMap[kind])}</h2>
+      </div>
+      <div style="border: 1px solid #cbd5e1; border-top: 0; padding: 20px; border-radius: 0 0 8px 8px; background: #ffffff;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+          <tr><td style="padding: 6px 0; color: #475569; width: 120px;"><strong>Title</strong></td><td>${escapeHtml(data.title)}</td></tr>
+          <tr><td style="padding: 6px 0; color: #475569;"><strong>Resource</strong></td><td>${escapeHtml(data.resourceName)}${data.location ? ` (${escapeHtml(data.location)})` : ""}</td></tr>
+          <tr><td style="padding: 6px 0; color: #475569;"><strong>Start</strong></td><td>${escapeHtml(startLabel)}</td></tr>
+          <tr><td style="padding: 6px 0; color: #475569;"><strong>End</strong></td><td>${escapeHtml(endLabel)}</td></tr>
+          <tr><td style="padding: 6px 0; color: #475569;"><strong>Booked By</strong></td><td>${escapeHtml(data.userName)}${data.piOrGroup ? ` — ${escapeHtml(data.piOrGroup)}` : ""}</td></tr>
+          ${data.notes ? `<tr><td style="padding: 6px 0; color: #475569;"><strong>Notes</strong></td><td>${escapeHtml(data.notes)}</td></tr>` : ""}
+        </table>
+      </div>
+    </div>
+  `;
+
+  return { subject: subjectMap[kind], html, text };
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  if (req.method !== "POST") {
+    return jsonResponse({ sent: false, error: "Method not allowed" }, 405);
+  }
+
+  const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+  const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+  const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+  const resendApiKey = Deno.env.get("RESEND_API_KEY") ?? "";
+  const fromEmail =
+    Deno.env.get("FROM_EMAIL") ?? "ICM Scheduler <onboarding@resend.dev>";
+  const cronSecret = Deno.env.get("CRON_SECRET") ?? "";
+
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = await req.json();
+  } catch {
+    return jsonResponse({ sent: false, error: "Invalid JSON body" }, 400);
+  }
+
+  const action = String(payload.action ?? "");
+
+  if (!resendApiKey) {
+    return jsonResponse({
+      sent: false,
+      reason: "RESEND_API_KEY not configured",
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Action 1: Scheduled reminders (triggered by GitHub Actions cron)
+  // --------------------------------------------------------------------------
+  if (action === "send_due_reminders") {
+    const providedSecret = req.headers.get("x-cron-secret") ?? "";
+    if (!cronSecret || providedSecret !== cronSecret) {
+      return jsonResponse({ sent: false, error: "Unauthorized cron request" }, 401);
+    }
+
+    const adminClient = createClient(supabaseUrl, serviceRoleKey);
+    const now = new Date();
+    const twoHoursLater = new Date(now.getTime() + 2 * 60 * 60 * 1000);
+
+    const { data: dueRows, error } = await adminClient
+      .from("reservations")
+      .select(
+        "id, title, notes, start_time, end_time, user_id, resource_id, profiles(email, full_name, pi_or_group), resources(name, location)",
+      )
+      .eq("status", "confirmed")
+      .eq("booking_type", "reservation")
+      .eq("reminder_sent", false)
+      .gte("start_time", now.toISOString())
+      .lte("start_time", twoHoursLater.toISOString());
+
+    if (error) {
+      return jsonResponse({ sent: false, error: error.message }, 500);
+    }
+
+    let sentCount = 0;
+    const errors: string[] = [];
+
+    for (const row of dueRows ?? []) {
+      const profile = Array.isArray(row.profiles) ? row.profiles[0] : row.profiles;
+      const resource = Array.isArray(row.resources) ? row.resources[0] : row.resources;
+      if (!profile?.email) continue;
+
+      const emailContent = buildBookingEmail("reminder", {
+        title: row.title,
+        resourceName: resource?.name ?? "Resource",
+        location: resource?.location ?? "",
+        startTime: row.start_time,
+        endTime: row.end_time,
+        userName: profile.full_name ?? profile.email,
+        piOrGroup: profile.pi_or_group ?? "",
+        notes: row.notes ?? "",
+      });
+
+      const result = await sendResendEmail({
+        apiKey: resendApiKey,
+        from: fromEmail,
+        to: [profile.email],
+        ...emailContent,
+      });
+
+      if (result.ok) {
+        await adminClient
+          .from("reservations")
+          .update({ reminder_sent: true })
+          .eq("id", row.id);
+        sentCount += 1;
+      } else if (result.error) {
+        errors.push(result.error);
+      }
+    }
+
+    return jsonResponse({
+      sent: sentCount > 0,
+      checked: (dueRows ?? []).length,
+      sentCount,
+      errors,
+    });
+  }
+
+  // --------------------------------------------------------------------------
+  // Action 2: Authenticated transactional notifications
+  // --------------------------------------------------------------------------
+  const authHeader = req.headers.get("Authorization") ?? "";
+  if (!authHeader.startsWith("Bearer ")) {
+    return jsonResponse({ sent: false, error: "Missing authorization token" }, 401);
+  }
+
+  const userClient = createClient(supabaseUrl, anonKey, {
+    global: { headers: { Authorization: authHeader } },
+  });
+  const {
+    data: { user },
+    error: authError,
+  } = await userClient.auth.getUser();
+  if (authError || !user) {
+    return jsonResponse({ sent: false, error: "Invalid user session" }, 401);
+  }
+
+  const adminClient = createClient(supabaseUrl, serviceRoleKey);
+
+  if (action === "booking_confirmed" || action === "booking_cancelled") {
+    const reservationId = String(payload.reservation_id ?? "");
+    if (!reservationId) {
+      return jsonResponse({ sent: false, error: "Missing reservation_id" }, 400);
+    }
+
+    const { data: row, error } = await adminClient
+      .from("reservations")
+      .select(
+        "id, title, notes, start_time, end_time, user_id, resource_id, profiles(email, full_name, pi_or_group), resources(name, location)",
+      )
+      .eq("id", reservationId)
+      .single();
+
+    if (error || !row) {
+      return jsonResponse({ sent: false, error: "Reservation not found" }, 404);
+    }
+
+    // Verify caller owns the reservation or is an approved admin
+    const { data: callerProfile } = await adminClient
+      .from("profiles")
+      .select("role, approval_status")
+      .eq("id", user.id)
+      .single();
+    const isAdmin =
+      callerProfile?.role === "admin" &&
+      callerProfile?.approval_status === "approved";
+
+    if (row.user_id !== user.id && !isAdmin) {
+      return jsonResponse({ sent: false, error: "Forbidden" }, 403);
+    }
+
+    const profile = Array.isArray(row.profiles) ? row.profiles[0] : row.profiles;
+    const resource = Array.isArray(row.resources) ? row.resources[0] : row.resources;
+    if (!profile?.email) {
+      return jsonResponse({ sent: false, reason: "Recipient email missing" });
+    }
+
+    const kind = action === "booking_confirmed" ? "confirmed" : "cancelled";
+    const emailContent = buildBookingEmail(kind, {
+      title: row.title,
+      resourceName: resource?.name ?? "Resource",
+      location: resource?.location ?? "",
+      startTime: row.start_time,
+      endTime: row.end_time,
+      userName: profile.full_name ?? profile.email,
+      piOrGroup: profile.pi_or_group ?? "",
+      notes: row.notes ?? "",
+    });
+
+    const result = await sendResendEmail({
+      apiKey: resendApiKey,
+      from: fromEmail,
+      to: [profile.email],
+      ...emailContent,
+    });
+
+    return jsonResponse({ sent: result.ok, error: result.error });
+  }
+
+  if (action === "account_approved") {
+    const targetUserId = String(payload.user_id ?? "");
+    const { data: callerProfile } = await adminClient
+      .from("profiles")
+      .select("role, approval_status")
+      .eq("id", user.id)
+      .single();
+
+    if (
+      callerProfile?.role !== "admin" ||
+      callerProfile?.approval_status !== "approved"
+    ) {
+      return jsonResponse({ sent: false, error: "Admin access required" }, 403);
+    }
+
+    const { data: targetProfile } = await adminClient
+      .from("profiles")
+      .select("email, full_name")
+      .eq("id", targetUserId)
+      .single();
+
+    if (!targetProfile?.email) {
+      return jsonResponse({ sent: false, reason: "Target user not found" }, 404);
+    }
+
+    const result = await sendResendEmail({
+      apiKey: resendApiKey,
+      from: fromEmail,
+      to: [targetProfile.email],
+      subject: "Your ICM Booking Account Has Been Approved",
+      text: `Hello ${targetProfile.full_name},\n\nYour ICM Resource & Equipment Scheduler account has been approved. You can now sign in and reserve available instruments and shared rooms.`,
+      html: `<p>Hello ${escapeHtml(targetProfile.full_name)},</p><p>Your <strong>ICM Resource &amp; Equipment Scheduler</strong> account has been approved. You can now sign in and reserve available instruments and shared rooms.</p>`,
+    });
+
+    return jsonResponse({ sent: result.ok, error: result.error });
+  }
+
+  return jsonResponse({ sent: false, error: `Unknown action: ${action}` }, 400);
+});

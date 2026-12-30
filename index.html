@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ICM Resource &amp; Equipment Scheduler</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <!-- Demo Mode Ribbon (visible only when Supabase credentials are blank) -->
+  <div id="demo-ribbon" class="demo-ribbon hidden" role="region" aria-label="Demo Mode Controls">
+    <div class="demo-ribbon-inner">
+      <div class="demo-ribbon-text">
+        <span class="badge badge-amber">LOCAL DEMO MODE</span>
+        <span>Data is saved in your browser. Try switching personas or reset anytime:</span>
+      </div>
+      <div class="demo-ribbon-actions">
+        <select id="demo-persona-select" class="input-sm" aria-label="Switch demo persona">
+          <option value="demo-admin">Dr. Raymond Wong (Admin)</option>
+          <option value="demo-user-1">Alice Chen (Researcher)</option>
+          <option value="demo-user-2">Marcus Ho (Q-TOF Certified)</option>
+          <option value="demo-pending">Bob Lam (Pending Approval)</option>
+          <option value="">Signed Out (Public View)</option>
+        </select>
+        <button id="btn-reset-demo" class="btn btn-xs btn-ghost-light" type="button">Reset Demo Data</button>
+        <button id="btn-open-guide" class="btn btn-xs btn-teal-light" type="button">Go Live Guide</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Header -->
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">ICM</div>
+        <div class="brand-text">
+          <h1 id="header-org-name">ICM Resource &amp; Equipment Scheduler</h1>
+          <p id="header-org-subtitle">Institute of Chinese Medicine — Lab Instruments &amp; Shared Rooms</p>
+        </div>
+      </div>
+
+      <div class="header-user" id="header-user-area">
+        <!-- Populated dynamically by js/app.js -->
+      </div>
+    </div>
+
+    <nav class="main-nav" aria-label="Primary Navigation">
+      <div class="nav-inner">
+        <button class="nav-tab active" data-view="schedule" type="button">Schedule</button>
+        <button class="nav-tab" data-view="my-bookings" type="button">My Bookings</button>
+        <button class="nav-tab" data-view="resources" type="button">Resources</button>
+        <button class="nav-tab" data-view="reports" type="button">Reports &amp; Export</button>
+        <button class="nav-tab hidden" data-view="admin" id="nav-tab-admin" type="button">
+          Admin Console
+          <span id="admin-pending-badge" class="nav-badge hidden">0</span>
+        </button>
+        <div class="nav-spacer"></div>
+        <button id="btn-header-new-booking" class="btn btn-sm btn-primary" type="button">+ New Booking</button>
+      </div>
+    </nav>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="workspace">
+    <!-- Pending / Suspended Account Banner -->
+    <div id="account-status-banner" class="status-banner hidden" role="alert"></div>
+
+    <!-- Announcements Strip -->
+    <section id="announcements-strip" class="announcements-strip hidden" aria-label="Announcements"></section>
+
+    <!-- View 1: Schedule -->
+    <section id="view-schedule" class="view active"></section>
+
+    <!-- View 2: My Bookings -->
+    <section id="view-my-bookings" class="view"></section>
+
+    <!-- View 3: Resources Directory -->
+    <section id="view-resources" class="view"></section>
+
+    <!-- View 4: Reports & CSV Export -->
+    <section id="view-reports" class="view"></section>
+
+    <!-- View 5: Admin Console -->
+    <section id="view-admin" class="view"></section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span id="footer-mode-label">ICM Resource &amp; Equipment Scheduler • All times in Hong Kong Time (HKT, UTC+8)</span>
+      <span>Powered by GitHub Pages + Supabase (Free Tier)</span>
+    </div>
+  </footer>
+
+  <!-- Reusable Modal Backdrop -->
+  <div id="modal-root" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-dialog" id="modal-dialog">
+      <div class="modal-header">
+        <h2 id="modal-title">Modal</h2>
+        <button id="modal-close-btn" class="modal-close" type="button" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
