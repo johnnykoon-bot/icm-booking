@@ -1,6 +1,6 @@
 // ICM Resource & Equipment Scheduler — Main Application Controller (Photo-First Redesign)
-import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231h";
-import { createBookingDB } from "./db.js?v=20261231h";
+import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231i";
+import { createBookingDB } from "./db.js?v=20261231i";
 import {
   addDays,
   buildGoogleCalendarUrl,
@@ -32,7 +32,7 @@ import {
   sanitizeHexColor,
   timeStringToMinutes,
   validateBooking,
-} from "./rules.js?v=20261231h";
+} from "./rules.js?v=20261231i";
 
 const db = createBookingDB(APP_CONFIG);
 const todayYMD = () => formatHKTDateYMD(new Date().toISOString());
@@ -2706,6 +2706,31 @@ async function handleCancelReservation(id) {
   } catch (err) { toast(err.message, "error"); }
 }
 
+function evaluatePasswordRules(pw) {
+  const s = String(pw || "");
+  const rules = [
+    { id: "len", label: "At least 8 characters", ok: s.length >= 8 },
+    { id: "lower", label: "Lowercase letter (a–z)", ok: /[a-z]/.test(s) },
+    { id: "upper", label: "Uppercase letter (A–Z)", ok: /[A-Z]/.test(s) },
+    { id: "digit", label: "Number (0–9)", ok: /[0-9]/.test(s) },
+    { id: "symbol", label: "Symbol (e.g. ! @ # $ % & *)", ok: /[^A-Za-z0-9]/.test(s) },
+  ];
+  return { valid: rules.every((r) => r.ok), rules };
+}
+
+function renderPasswordRulesHtml(pw = "") {
+  const { rules } = evaluatePasswordRules(pw);
+  return `
+    <div style="font-size:11.5px; font-weight:700; color:var(--text-soft); text-transform:uppercase; margin-bottom:2px;">Password Requirements</div>
+    ${rules
+      .map(
+        (r) =>
+          `<div class="rule-check ${r.ok ? "pass" : ""}" style="${r.ok ? "" : "color:var(--text-muted);"}"><span>${r.ok ? "✓" : "•"} ${esc(r.label)}</span></div>`
+      )
+      .join("")}
+  `;
+}
+
 function openAuthModal(mode = "login") {
   const isReg = mode === "register";
   const isReset = mode === "reset";
@@ -2741,10 +2766,11 @@ function openAuthModal(mode = "login") {
           !isReset
             ? `<div class="form-field full">
                  <div class="flex-gap" style="justify-content:space-between;">
-                   <label style="margin:0;">Password</label>
+                   <label style="margin:0;">Password${isReg ? " *" : ""}</label>
                    ${!isReg ? `<button type="button" id="auth-forgot-btn" class="btn btn-xs btn-secondary" style="border:0; background:transparent; color:var(--teal-700); padding:0; font-weight:600;">Forgot password?</button>` : ""}
                  </div>
-                 <input id="af-pass" type="password" ${state.isDemoMode ? "" : "required minlength='6'"} placeholder="${state.isDemoMode ? "Optional in demo mode" : "Minimum 8 characters recommended"}" />
+                 <input id="af-pass" type="password" ${state.isDemoMode ? "" : isReg ? "required minlength='8'" : "required minlength='6'"} placeholder="${state.isDemoMode ? "Optional in demo mode" : isReg ? "8+ chars: A–Z, a–z, 0–9 & symbol" : "Enter your password"}" />
+                 ${isReg ? `<div id="af-pw-rules" class="check-list" style="margin-top:6px; padding:8px 10px; gap:3px;">${renderPasswordRulesHtml("")}</div>` : ""}
                </div>`
             : ""
         }
@@ -2824,6 +2850,15 @@ function openAuthModal(mode = "login") {
       const regTab = dialog.querySelector("#auth-tab-reg");
       const forgotBtn = dialog.querySelector("#auth-forgot-btn");
       const backBtn = dialog.querySelector("#af-back-login");
+      if (isReg) {
+        const pwInput = dialog.querySelector("#af-pass");
+        const pwRulesEl = dialog.querySelector("#af-pw-rules");
+        if (pwInput && pwRulesEl) {
+          pwInput.addEventListener("input", () => {
+            pwRulesEl.innerHTML = renderPasswordRulesHtml(pwInput.value);
+          });
+        }
+      }
       if (loginTab) loginTab.addEventListener("click", () => switchMode("login"));
       if (regTab) regTab.addEventListener("click", () => switchMode("register"));
       if (forgotBtn) forgotBtn.addEventListener("click", () => switchMode("reset"));
@@ -2881,10 +2916,13 @@ function openAuthModal(mode = "login") {
               dialog.querySelector("#af-phone").focus();
               return;
             }
-            if (!state.isDemoMode && password.length < 8) {
-              toast("Password must be at least 8 characters.", "error");
-              dialog.querySelector("#af-pass").focus();
-              return;
+            if (!state.isDemoMode) {
+              const pwCheck = evaluatePasswordRules(password);
+              if (!pwCheck.valid) {
+                toast("Password must be 8+ characters and include uppercase, lowercase, a number, and a symbol.", "error");
+                dialog.querySelector("#af-pass").focus();
+                return;
+              }
             }
             submitBtn.disabled = true;
             const { snapshot, needsEmailConfirm } = await db.signUp({
@@ -2927,13 +2965,14 @@ function openChangePasswordModal(isRecovery = false) {
         ${
           isRecovery
             ? "Choose a strong new password for your ICM Booking account."
-            : "Update your password to a personal, strong password (at least 8 characters with letters and numbers)."
+            : "Update your password to a personal, strong password meeting all requirements below."
         }
       </p>
       <form class="form-grid">
         <div class="form-field full">
           <label>New Password</label>
-          <input id="cp-new" type="password" minlength="8" placeholder="At least 8 characters (letters + numbers)" required />
+          <input id="cp-new" type="password" minlength="8" placeholder="8+ chars: A–Z, a–z, 0–9 & symbol" required />
+          <div id="cp-pw-rules" class="check-list" style="margin-top:6px; padding:8px 10px; gap:3px;">${renderPasswordRulesHtml("")}</div>
         </div>
         <div class="form-field full">
           <label>Confirm New Password</label>
@@ -2947,20 +2986,23 @@ function openChangePasswordModal(isRecovery = false) {
     `,
     onOpen: (dialog) => {
       const saveBtn = dialog.querySelector("#cp-save");
+      const cpNewInp = dialog.querySelector("#cp-new");
+      const cpRulesEl = dialog.querySelector("#cp-pw-rules");
+      cpNewInp.addEventListener("input", () => {
+        cpRulesEl.innerHTML = renderPasswordRulesHtml(cpNewInp.value);
+      });
       dialog.querySelector("#cp-cancel").addEventListener("click", closeModal);
       saveBtn.addEventListener("click", async () => {
-        const p1 = dialog.querySelector("#cp-new").value;
+        const p1 = cpNewInp.value;
         const p2 = dialog.querySelector("#cp-confirm").value;
-        if (p1.length < 8) {
-          toast("Password must be at least 8 characters.", "error");
-          return;
-        }
         if (p1.toLowerCase() === "icm2026!") {
           toast("Please choose a personal password instead of the shared starter password.", "error");
           return;
         }
-        if (!/[A-Za-z]/.test(p1) || !/[0-9]/.test(p1)) {
-          toast("Include both letters and numbers for a stronger password.", "error");
+        const pwCheck = evaluatePasswordRules(p1);
+        if (!pwCheck.valid) {
+          toast("Password must be 8+ characters and include uppercase, lowercase, a number, and a symbol.", "error");
+          cpNewInp.focus();
           return;
         }
         if (p1 !== p2) {
@@ -2985,13 +3027,22 @@ function openChangePasswordModal(isRecovery = false) {
   });
 }
 
-function generateTempPassword(length = 10) {
-  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
-  let out = "";
-  for (let i = 0; i < length; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)];
+function generateTempPassword(length = 12) {
+  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const lower = "abcdefghjkmnpqrstuvwxyz";
+  const digits = "23456789";
+  const symbols = "!@#$%&*";
+  const all = upper + lower + digits + symbols;
+  const pick = (pool) => pool[Math.floor(Math.random() * pool.length)];
+  const chars = [pick(upper), pick(lower), pick(digits), pick(symbols)];
+  while (chars.length < Math.max(8, length)) {
+    chars.push(pick(all));
   }
-  return out;
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join("");
 }
 
 function openAddUserModal() {
@@ -2999,7 +3050,7 @@ function openAddUserModal() {
     state.resources.filter((r) => r.requires_permission),
     "default"
   );
-  const initialPass = generateTempPassword(10);
+  const initialPass = generateTempPassword(12);
   openModal({
     title: "Add New User",
     wide: true,
@@ -3014,9 +3065,9 @@ function openAddUserModal() {
           <input id="au-email" type="email" required placeholder="name@cuhk.edu.hk" />
         </div>
         <div class="form-field full">
-          <label>Temporary Password * (min 6 chars — share with the user)</label>
+          <label>Temporary Password * (8+ chars: A–Z, a–z, 0–9 &amp; symbol — share with the user)</label>
           <div class="flex-gap" style="flex-wrap:nowrap;">
-            <input id="au-pass" type="text" value="${esc(initialPass)}" style="flex:1; font-family:monospace;" minlength="6" required />
+            <input id="au-pass" type="text" value="${esc(initialPass)}" style="flex:1; font-family:monospace;" minlength="8" required />
             <button type="button" class="btn btn-sm btn-secondary" id="au-gen-pass">Generate</button>
           </div>
         </div>
@@ -3061,7 +3112,7 @@ function openAddUserModal() {
       const passInput = dialog.querySelector("#au-pass");
       const submitBtn = dialog.querySelector("#au-submit");
       dialog.querySelector("#au-gen-pass").addEventListener("click", () => {
-        passInput.value = generateTempPassword(10);
+        passInput.value = generateTempPassword(12);
       });
       dialog.querySelector("#au-cancel").addEventListener("click", closeModal);
       submitBtn.addEventListener("click", async () => {
@@ -3072,8 +3123,8 @@ function openAddUserModal() {
           toast("Full name and email are required.", "error");
           return;
         }
-        if (password.length < 6) {
-          toast("Password must be at least 6 characters.", "error");
+        if (!evaluatePasswordRules(password).valid) {
+          toast("Password must be 8+ characters with uppercase, lowercase, number, and symbol.", "error");
           return;
         }
         const resource_ids = [...dialog.querySelectorAll("[data-au-perm]:checked")].map((el) => el.dataset.auPerm);
@@ -3143,8 +3194,8 @@ function openEditUserModal(user) {
           </select>
         </div>
         <div class="form-field full">
-          <label>Reset Password (optional — leave blank to keep current password)</label>
-          <input id="eu-new-pass" type="text" placeholder="Enter new password (min 6 chars)" style="font-family:monospace;" />
+          <label>Reset Password (optional — leave blank to keep current; 8+ chars: A–Z, a–z, 0–9 &amp; symbol)</label>
+          <input id="eu-new-pass" type="text" placeholder="e.g., IcmUser#2026" style="font-family:monospace;" />
         </div>
       </form>
     `,
@@ -3171,8 +3222,8 @@ function openEditUserModal(user) {
         const full_name = dialog.querySelector("#eu-name").value.trim();
         if (!full_name) { toast("Full name is required.", "error"); return; }
         const newPass = dialog.querySelector("#eu-new-pass").value;
-        if (newPass && newPass.length < 6) {
-          toast("New password must be at least 6 characters.", "error");
+        if (newPass && !evaluatePasswordRules(newPass).valid) {
+          toast("New password must be 8+ characters with uppercase, lowercase, number, and symbol.", "error");
           return;
         }
         try {
