@@ -1,6 +1,6 @@
 // ICM Resource & Equipment Scheduler — Main Application Controller (Photo-First Redesign)
-import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231g";
-import { createBookingDB } from "./db.js?v=20261231g";
+import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231h";
+import { createBookingDB } from "./db.js?v=20261231h";
 import {
   addDays,
   buildGoogleCalendarUrl,
@@ -32,7 +32,7 @@ import {
   sanitizeHexColor,
   timeStringToMinutes,
   validateBooking,
-} from "./rules.js?v=20261231g";
+} from "./rules.js?v=20261231h";
 
 const db = createBookingDB(APP_CONFIG);
 const todayYMD = () => formatHKTDateYMD(new Date().toISOString());
@@ -2709,6 +2709,11 @@ async function handleCancelReservation(id) {
 function openAuthModal(mode = "login") {
   const isReg = mode === "register";
   const isReset = mode === "reset";
+  const siteKey = String(APP_CONFIG.TURNSTILE_SITE_KEY || "").trim();
+  const isLocalHost =
+    window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost";
+  const useTurnstile = !state.isDemoMode && Boolean(siteKey) && !isLocalHost;
+
   openModal({
     title: isReg ? "Register Account" : isReset ? "Reset Password" : "Sign In",
     bodyHtml: `
@@ -2744,6 +2749,11 @@ function openAuthModal(mode = "login") {
             : ""
         }
       </form>
+      ${
+        useTurnstile
+          ? `<div id="auth-turnstile-wrap" style="margin-top:12px; min-height:65px; display:flex; align-items:center;"><span class="form-hint">Loading security check…</span></div>`
+          : ""
+      }
     `,
     footerHtml: `
       ${isReset ? `<button class="btn btn-secondary" id="af-back-login" type="button" style="margin-right:auto;">← Back to Sign In</button>` : ""}
@@ -2751,27 +2761,99 @@ function openAuthModal(mode = "login") {
       <button class="btn btn-primary" id="af-submit" type="button">${isReg ? "Create Account" : isReset ? "Send Reset Link" : "Sign In"}</button>
     `,
     onOpen: (dialog) => {
+      let captchaToken = "";
+      let widgetId = null;
+      let mountTimer = null;
+
+      const cleanupTurnstile = () => {
+        if (mountTimer) { clearInterval(mountTimer); mountTimer = null; }
+        if (widgetId !== null && window.turnstile && typeof window.turnstile.remove === "function") {
+          try { window.turnstile.remove(widgetId); } catch {}
+          widgetId = null;
+        }
+      };
+
+      const resetTurnstile = () => {
+        captchaToken = "";
+        if (widgetId !== null && window.turnstile && typeof window.turnstile.reset === "function") {
+          try { window.turnstile.reset(widgetId); } catch {}
+        }
+      };
+
+      if (useTurnstile) {
+        const wrap = dialog.querySelector("#auth-turnstile-wrap");
+        const tryMount = () => {
+          if (!wrap || !document.body.contains(wrap)) {
+            cleanupTurnstile();
+            return true;
+          }
+          if (window.turnstile && typeof window.turnstile.render === "function") {
+            wrap.innerHTML = "";
+            widgetId = window.turnstile.render(wrap, {
+              sitekey: siteKey,
+              theme: "light",
+              callback: (token) => { captchaToken = token || ""; },
+              "expired-callback": () => { captchaToken = ""; },
+              "error-callback": () => { captchaToken = ""; },
+            });
+            return true;
+          }
+          return false;
+        };
+        if (!tryMount()) {
+          let tries = 0;
+          mountTimer = setInterval(() => {
+            tries += 1;
+            if (tryMount() || tries >= 40) {
+              clearInterval(mountTimer);
+              mountTimer = null;
+              if (widgetId === null && wrap && document.body.contains(wrap)) {
+                wrap.innerHTML = `<span class="form-hint" style="color:var(--red-600);">Security check could not load — please refresh the page.</span>`;
+              }
+            }
+          }, 150);
+        }
+      }
+
+      const switchMode = (nextMode) => {
+        cleanupTurnstile();
+        openAuthModal(nextMode);
+      };
+
       const loginTab = dialog.querySelector("#auth-tab-login");
       const regTab = dialog.querySelector("#auth-tab-reg");
       const forgotBtn = dialog.querySelector("#auth-forgot-btn");
       const backBtn = dialog.querySelector("#af-back-login");
-      if (loginTab) loginTab.addEventListener("click", () => openAuthModal("login"));
-      if (regTab) regTab.addEventListener("click", () => openAuthModal("register"));
-      if (forgotBtn) forgotBtn.addEventListener("click", () => openAuthModal("reset"));
-      if (backBtn) backBtn.addEventListener("click", () => openAuthModal("login"));
-      dialog.querySelector("#af-cancel").addEventListener("click", closeModal);
-      dialog.querySelector("#af-submit").addEventListener("click", async () => {
+      if (loginTab) loginTab.addEventListener("click", () => switchMode("login"));
+      if (regTab) regTab.addEventListener("click", () => switchMode("register"));
+      if (forgotBtn) forgotBtn.addEventListener("click", () => switchMode("reset"));
+      if (backBtn) backBtn.addEventListener("click", () => switchMode("login"));
+      dialog.querySelector("#af-cancel").addEventListener("click", () => {
+        cleanupTurnstile();
+        closeModal();
+      });
+
+      const submitBtn = dialog.querySelector("#af-submit");
+      submitBtn.addEventListener("click", async () => {
         const email = dialog.querySelector("#af-email").value.trim();
         if (!email) {
           toast("Please enter your email address.", "error");
           return;
         }
+        if (useTurnstile && !captchaToken) {
+          toast("Please complete the security verification check first.", "warning");
+          return;
+        }
         if (isReset) {
+          submitBtn.disabled = true;
           try {
-            await db.sendPasswordReset(email);
+            await db.sendPasswordReset(email, captchaToken);
+            cleanupTurnstile();
             closeModal();
             toast("If an account exists for that email, a reset link has been sent. Check your inbox.");
           } catch (err) {
+            resetTurnstile();
+            submitBtn.disabled = false;
             toast(err.message || "Could not send password reset email.", "error");
           }
           return;
@@ -2804,6 +2886,7 @@ function openAuthModal(mode = "login") {
               dialog.querySelector("#af-pass").focus();
               return;
             }
+            submitBtn.disabled = true;
             const { snapshot, needsEmailConfirm } = await db.signUp({
               email,
               password,
@@ -2811,18 +2894,26 @@ function openAuthModal(mode = "login") {
               pi_or_group,
               department_or_role,
               phone,
+              captchaToken,
             });
+            cleanupTurnstile();
             applySnapshot(snapshot);
             closeModal();
             renderAll();
             toast(needsEmailConfirm ? "Registration submitted! Check your email to confirm, then await admin approval." : "Account created!");
           } else {
-            applySnapshot(await db.signIn(email, password));
+            submitBtn.disabled = true;
+            applySnapshot(await db.signIn(email, password, captchaToken));
+            cleanupTurnstile();
             closeModal();
             renderAll();
             toast(`Welcome back, ${state.currentUser?.full_name || email}!`);
           }
-        } catch (err) { toast(err.message || "Authentication failed.", "error"); }
+        } catch (err) {
+          resetTurnstile();
+          submitBtn.disabled = false;
+          toast(err.message || "Authentication failed.", "error");
+        }
       });
     },
   });

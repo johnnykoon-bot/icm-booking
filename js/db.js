@@ -605,23 +605,25 @@ function createSupabaseAdapter(config) {
       return loadAll();
     },
 
-    async signIn(email, password) {
+    async signIn(email, password, captchaToken = "") {
       const supabase = await getClient();
       const { error } = await supabase.auth.signInWithPassword({
         email: String(email || "").trim(),
         password: String(password || ""),
+        ...(captchaToken ? { options: { captchaToken } } : {}),
       });
       if (error) throw error;
       return loadAll();
     },
 
-    async signUp({ email, password, full_name, pi_or_group, department_or_role, phone }) {
+    async signUp({ email, password, full_name, pi_or_group, department_or_role, phone, captchaToken = "" }) {
       const supabase = await getClient();
       const { data, error } = await supabase.auth.signUp({
         email: String(email || "").trim(),
         password: String(password || ""),
         options: {
           emailRedirectTo: window.location.origin + window.location.pathname,
+          ...(captchaToken ? { captchaToken } : {}),
           data: {
             full_name: String(full_name || "").trim(),
             pi_or_group: String(pi_or_group || "").trim(),
@@ -652,11 +654,14 @@ function createSupabaseAdapter(config) {
       return true;
     },
 
-    async sendPasswordReset(email) {
+    async sendPasswordReset(email, captchaToken = "") {
       const supabase = await getClient();
       const { error } = await supabase.auth.resetPasswordForEmail(
         String(email || "").trim().toLowerCase(),
-        { redirectTo: window.location.origin + window.location.pathname }
+        {
+          redirectTo: window.location.origin + window.location.pathname,
+          ...(captchaToken ? { captchaToken } : {}),
+        }
       );
       if (error) throw error;
       return true;

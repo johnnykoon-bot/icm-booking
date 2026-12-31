@@ -7,6 +7,9 @@ export const APP_CONFIG = {
   SUPABASE_URL: "https://wpvslxnbejuqnejcfmcx.supabase.co",
   SUPABASE_ANON_KEY: "sb_publishable_YaCXvDDGrWCF2wieKwjJ6w_CUtyFw4k",
 
+  // Cloudflare Turnstile public site key (bot protection on Sign In / Register / Reset)
+  TURNSTILE_SITE_KEY: "0x4AAAAAAHLE48NrO7g0DNut",
+
   // Branding defaults (overridden by system_settings row once loaded)
   ORG_NAME: "ICM Resource & Equipment Scheduler",
   ORG_SUBTITLE: "Institute of Chinese Medicine — Shared Instruments, Facilities & Rooms",
