@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ICM Resource &amp; Equipment Scheduler</title>
   <link rel="icon" href="./images/brand/icm-favicon.png" type="image/png" />
-  <link rel="stylesheet" href="./css/styles.css?v=20261231f" />
+  <link rel="stylesheet" href="./css/styles.css?v=20261231g" />
 </head>
 <body>
   <!-- Demo Mode Ribbon (visible only when Supabase credentials are blank) -->
@@ -49,16 +49,19 @@
 
     <nav class="main-nav" aria-label="Primary Navigation">
       <div class="nav-inner">
-        <button class="nav-tab active" data-view="schedule" type="button">Schedule</button>
-        <button class="nav-tab" data-view="resources" type="button">Equipment &amp; Rooms</button>
-        <button class="nav-tab" data-view="my-bookings" type="button">My Bookings</button>
-        <button class="nav-tab" data-view="reports" type="button">Reports &amp; Billing</button>
-        <button class="nav-tab hidden" data-view="admin" id="nav-tab-admin" type="button">
-          Admin Console
-          <span id="admin-pending-badge" class="nav-badge hidden">0</span>
-        </button>
-        <div class="nav-spacer"></div>
-        <button id="btn-header-new-booking" class="btn btn-sm btn-primary" type="button">+ New Booking</button>
+        <div class="nav-tabs">
+          <button class="nav-tab active" data-view="schedule" type="button">Schedule</button>
+          <button class="nav-tab" data-view="resources" type="button">Equipment &amp; Rooms</button>
+          <button class="nav-tab" data-view="my-bookings" type="button">My Bookings</button>
+          <button class="nav-tab" data-view="reports" type="button">Reports &amp; Billing</button>
+          <button class="nav-tab hidden" data-view="admin" id="nav-tab-admin" type="button">
+            Admin Console
+            <span id="admin-pending-badge" class="nav-badge hidden">0</span>
+          </button>
+        </div>
+        <div class="nav-action">
+          <button id="btn-header-new-booking" class="btn btn-sm btn-primary" type="button">+ New Booking</button>
+        </div>
       </div>
     </nav>
   </header>
@@ -109,6 +112,6 @@
   <!-- Toast Container -->
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="./js/app.js?v=20261231f"></script>
+  <script type="module" src="./js/app.js?v=20261231g"></script>
 </body>
 </html>

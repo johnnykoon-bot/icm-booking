@@ -1,6 +1,6 @@
 // ICM Resource & Equipment Scheduler — Main Application Controller (Photo-First Redesign)
-import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231f";
-import { createBookingDB } from "./db.js?v=20261231f";
+import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231g";
+import { createBookingDB } from "./db.js?v=20261231g";
 import {
   addDays,
   buildGoogleCalendarUrl,
@@ -32,7 +32,7 @@ import {
   sanitizeHexColor,
   timeStringToMinutes,
   validateBooking,
-} from "./rules.js?v=20261231f";
+} from "./rules.js?v=20261231g";
 
 const db = createBookingDB(APP_CONFIG);
 const todayYMD = () => formatHKTDateYMD(new Date().toISOString());

@@ -209,12 +209,28 @@ body {
   padding: 0 20px;
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.nav-tabs {
+  display: flex;
+  align-items: center;
   gap: 4px;
+  flex: 1;
+  min-width: 0;
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
 
+.nav-action {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.nav-tabs::-webkit-scrollbar,
 .nav-inner::-webkit-scrollbar,
 .cat-pills::-webkit-scrollbar,
 .day-strip::-webkit-scrollbar {
@@ -1791,20 +1807,30 @@ table.data-table tbody tr:hover {
   }
 
   .nav-inner {
-    padding: 0 10px;
+    padding: 0 8px 0 6px;
+    gap: 0;
+  }
+
+  .nav-tabs {
     gap: 2px;
+    padding-right: 6px;
   }
 
   .nav-tab {
-    padding: 9px 11px;
+    padding: 9px 10px;
     font-size: 12.5px;
+    flex-shrink: 0;
+  }
+
+  .nav-action {
+    padding-left: 8px;
+    border-left: 1px solid rgba(255, 255, 255, 0.14);
   }
 
   #btn-header-new-booking {
     flex-shrink: 0;
     padding: 6px 10px;
     font-size: 12px;
-    margin-left: 4px;
   }
 
   .workspace {
