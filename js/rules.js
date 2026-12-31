@@ -368,6 +368,20 @@ export function computeDailyUsage({
   };
 }
 
+export function isAccountExpired(profile, now = new Date()) {
+  const validUntil = profile?.valid_until ? String(profile.valid_until).slice(0, 10) : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(validUntil)) return false;
+  return validUntil < formatHKTDateYMD(now.toISOString());
+}
+
+export function getEffectiveApprovalStatus(profile, now = new Date()) {
+  if (!profile) return "pending";
+  if (profile.approval_status === "approved" && isAccountExpired(profile, now)) {
+    return "suspended";
+  }
+  return profile.approval_status || "pending";
+}
+
 /**
  * Unified client-side booking validation mirroring supabase/schema.sql trigger rules.
  * Returns { valid, errors, checks, metrics }.
@@ -400,12 +414,21 @@ export function validateBooking({
     return { valid: false, errors, checks, metrics: {} };
   }
 
-  if (!isAdminOverride && userProfile.approval_status !== "approved") {
+  if (!isAdminOverride && isAccountExpired(userProfile, now)) {
+    addCheck(
+      "approval",
+      "Account validity",
+      false,
+      `Your account validity expired on ${String(userProfile.valid_until).slice(0, 10)}. Please contact an administrator to renew.`
+    );
+  } else if (!isAdminOverride && userProfile.approval_status !== "approved") {
     addCheck(
       "approval",
       "Account approved",
       false,
-      "Your account is pending administrator approval before booking."
+      userProfile.approval_status === "suspended"
+        ? "Your account is suspended. Please contact an administrator to restore access."
+        : "Your account is pending administrator approval before booking."
     );
   } else {
     checks.push({ id: "approval", label: "Account approved", passed: true, detail: "" });

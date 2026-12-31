@@ -54,14 +54,25 @@ Deno.serve(async (req: Request) => {
   const adminClient = createClient(supabaseUrl, serviceRoleKey);
   const { data: callerProfile, error: profileErr } = await adminClient
     .from("profiles")
-    .select("role, approval_status")
+    .select("role, approval_status, valid_until")
     .eq("id", caller.id)
     .single();
+
+  const todayHKT = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Hong_Kong",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+  const callerExpired = Boolean(
+    callerProfile?.valid_until && String(callerProfile.valid_until) < todayHKT,
+  );
 
   if (
     profileErr ||
     callerProfile?.role !== "admin" ||
-    callerProfile?.approval_status !== "approved"
+    callerProfile?.approval_status !== "approved" ||
+    callerExpired
   ) {
     return jsonResponse({ ok: false, error: "Admin access required." }, 403);
   }
@@ -86,6 +97,15 @@ Deno.serve(async (req: Request) => {
     const role = VALID_ROLES.has(rawRole) ? rawRole : "user";
     const rawTier = String(payload.user_tier ?? "icm_pi");
     const user_tier = VALID_TIERS.has(rawTier) ? rawTier : "icm_pi";
+    const rawValidUntil = String(payload.valid_until ?? "").trim();
+    let valid_until: string | null = null;
+    if (rawValidUntil) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rawValidUntil)) {
+        return jsonResponse({ ok: false, error: "Valid until date must be YYYY-MM-DD." }, 400);
+      }
+      valid_until = rawValidUntil;
+    }
+    const approval_status = valid_until && valid_until < todayHKT ? "suspended" : "approved";
     const resource_ids = Array.isArray(payload.resource_ids)
       ? payload.resource_ids.map((id) => String(id)).filter(Boolean)
       : [];
@@ -122,7 +142,7 @@ Deno.serve(async (req: Request) => {
 
     const newUserId = created.user.id;
 
-    // Ensure profile reflects requested role, billing tier, and approved status
+    // Ensure profile reflects requested role, billing tier, validity date, and approval status
     const { error: updateErr } = await adminClient
       .from("profiles")
       .upsert({
@@ -134,7 +154,8 @@ Deno.serve(async (req: Request) => {
         phone,
         role,
         user_tier,
-        approval_status: "approved",
+        valid_until,
+        approval_status,
       });
 
     if (updateErr) {

@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   phone text NOT NULL DEFAULT '',
   role text NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin')),
   approval_status text NOT NULL DEFAULT 'pending' CHECK (approval_status IN ('pending', 'approved', 'suspended')),
+  valid_until date,
   weekly_quota_hours_override numeric(5,2),
   created_at timestamptz NOT NULL DEFAULT now()
 );

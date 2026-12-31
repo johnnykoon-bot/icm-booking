@@ -130,7 +130,30 @@ function createLocalDemoAdapter(config) {
     }
   }
 
+  function getDemoTodayHKT() {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Hong_Kong",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  }
+
+  function sweepExpiredDemoProfiles(state) {
+    const today = getDemoTodayHKT();
+    let changed = false;
+    for (const p of state.profiles || []) {
+      if (p.approval_status === "approved" && p.valid_until && String(p.valid_until).slice(0, 10) < today) {
+        p.approval_status = "suspended";
+        changed = true;
+      }
+    }
+    if (changed) saveState(state);
+    return state;
+  }
+
   function buildSnapshot(state) {
+    sweepExpiredDemoProfiles(state);
     const currentUser =
       state.currentUserId
         ? state.profiles.find((p) => p.id === state.currentUserId) || null
@@ -215,6 +238,7 @@ function createLocalDemoAdapter(config) {
         role: "user",
         user_tier: "icm_pi",
         approval_status: state.system_settings?.require_admin_approval ? "pending" : "approved",
+        valid_until: null,
         weekly_quota_hours_override: null,
         created_at: new Date().toISOString(),
       };
@@ -302,7 +326,12 @@ function createLocalDemoAdapter(config) {
       const state = loadState();
       const idx = state.profiles.findIndex((p) => p.id === id);
       if (idx === -1) throw new Error("Profile not found.");
-      state.profiles[idx] = { ...state.profiles[idx], ...patch };
+      const next = { ...state.profiles[idx], ...patch };
+      const today = getDemoTodayHKT();
+      if (next.approval_status === "approved" && next.valid_until && String(next.valid_until).slice(0, 10) < today) {
+        next.approval_status = "suspended";
+      }
+      state.profiles[idx] = next;
       saveState(state);
       return buildSnapshot(state);
     },
@@ -315,6 +344,7 @@ function createLocalDemoAdapter(config) {
       phone = "",
       role = "user",
       user_tier = "icm_pi",
+      valid_until = null,
       resource_ids = [],
       granted_by = null,
     }) {
@@ -326,6 +356,8 @@ function createLocalDemoAdapter(config) {
       }
       const userId = generateUUID();
       const nowIso = new Date().toISOString();
+      const cleanValidUntil = valid_until ? String(valid_until).slice(0, 10) : null;
+      const approvalStatus = cleanValidUntil && cleanValidUntil < getDemoTodayHKT() ? "suspended" : "approved";
       state.profiles.push({
         id: userId,
         email: norm,
@@ -335,7 +367,8 @@ function createLocalDemoAdapter(config) {
         phone: String(phone || "").trim(),
         role: role === "admin" ? "admin" : "user",
         user_tier,
-        approval_status: "approved",
+        valid_until: cleanValidUntil,
+        approval_status: approvalStatus,
         weekly_quota_hours_override: null,
         created_at: nowIso,
       });

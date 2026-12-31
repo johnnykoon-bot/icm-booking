@@ -1,6 +1,6 @@
 // ICM Resource & Equipment Scheduler — Main Application Controller (Photo-First Redesign)
-import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231j";
-import { createBookingDB } from "./db.js?v=20261231j";
+import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231k";
+import { createBookingDB } from "./db.js?v=20261231k";
 import {
   addDays,
   buildGoogleCalendarUrl,
@@ -19,9 +19,11 @@ import {
   generateICS,
   getBillingTierLabel,
   getBillingUnitShort,
+  getEffectiveApprovalStatus,
   getEffectiveBillingUnit,
   getMondayOfWeek,
   getUnitLabelPlural,
+  isAccountExpired,
   isResourceOpenOnDay,
   isUnitQuantityBased,
   minutesToTimeString,
@@ -32,7 +34,7 @@ import {
   sanitizeHexColor,
   timeStringToMinutes,
   validateBooking,
-} from "./rules.js?v=20261231j";
+} from "./rules.js?v=20261231k";
 
 const db = createBookingDB(APP_CONFIG);
 const todayYMD = () => formatHKTDateYMD(new Date().toISOString());
@@ -280,12 +282,44 @@ function bindSortHeaders(root, tableHandlers) {
 function isAdmin() {
   return (
     state.currentUser?.role === "admin" &&
-    state.currentUser?.approval_status === "approved"
+    getEffectiveApprovalStatus(state.currentUser) === "approved"
   );
 }
 
 function isApproved() {
-  return state.currentUser?.approval_status === "approved";
+  return getEffectiveApprovalStatus(state.currentUser) === "approved";
+}
+
+function diffDaysYMD(fromYMD, toYMD) {
+  const [y1, m1, d1] = fromYMD.split("-").map(Number);
+  const [y2, m2, d2] = toYMD.split("-").map(Number);
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+}
+
+function addMonthsYMD(ymd, months) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(y, m - 1 + months, d);
+  const targetMonth = ((m - 1 + months) % 12 + 12) % 12;
+  if (dt.getMonth() !== targetMonth) dt.setDate(0);
+  return formatDateYMD(dt);
+}
+
+function getValidityMeta(validUntil) {
+  const ymd = validUntil ? String(validUntil).slice(0, 10) : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) {
+    return { ymd: "", text: "No expiry", style: "", expired: false, daysLeft: null };
+  }
+  const daysLeft = diffDaysYMD(todayYMD(), ymd);
+  if (daysLeft < 0) {
+    return { ymd, text: "Expired · auto-suspended", style: "color:var(--red-600); font-weight:600;", expired: true, daysLeft };
+  }
+  if (daysLeft === 0) {
+    return { ymd, text: "Expires after today", style: "color:#b45309; font-weight:600;", expired: false, daysLeft: 0 };
+  }
+  if (daysLeft <= 30) {
+    return { ymd, text: `Expires in ${daysLeft}d`, style: "color:#b45309; font-weight:600;", expired: false, daysLeft };
+  }
+  return { ymd, text: `Valid (${daysLeft}d left)`, style: "", expired: false, daysLeft };
 }
 
 function getUserPermissionIds(userId) {
@@ -297,8 +331,9 @@ function getUserPermissionIds(userId) {
 
 function canUserBookResource(resource, user = state.currentUser) {
   if (!resource || !user) return false;
-  if (user.role === "admin" && user.approval_status === "approved") return true;
-  if (user.approval_status !== "approved") return false;
+  const effStatus = getEffectiveApprovalStatus(user);
+  if (user.role === "admin" && effStatus === "approved") return true;
+  if (effStatus !== "approved") return false;
   if (resource.status !== "available") return false;
   if (!resource.requires_permission) return true;
   return getUserPermissionIds(user.id).includes(resource.id);
@@ -452,18 +487,19 @@ function renderShell() {
 
   const userArea = document.getElementById("header-user-area");
   if (state.currentUser) {
+    const effStatus = getEffectiveApprovalStatus(state.currentUser);
     const roleLabel =
-      state.currentUser.approval_status === "pending"
+      effStatus === "pending"
         ? "Pending"
-        : state.currentUser.approval_status === "suspended"
-          ? "Suspended"
+        : effStatus === "suspended"
+          ? isAccountExpired(state.currentUser) ? "Expired" : "Suspended"
           : state.currentUser.role === "admin"
             ? "Admin"
             : getBillingTierLabel(state.currentUser.user_tier);
     const badgeClass =
-      state.currentUser.approval_status === "pending"
+      effStatus === "pending"
         ? "badge-amber"
-        : state.currentUser.approval_status === "suspended"
+        : effStatus === "suspended"
           ? "badge-red"
           : state.currentUser.role === "admin"
             ? "badge-teal"
@@ -515,17 +551,30 @@ function renderShell() {
   });
 
   const statusBanner = document.getElementById("account-status-banner");
-  if (state.currentUser && state.currentUser.approval_status === "pending") {
+  const curEffStatus = state.currentUser ? getEffectiveApprovalStatus(state.currentUser) : null;
+  const curValidMeta = state.currentUser ? getValidityMeta(state.currentUser.valid_until) : null;
+  if (state.currentUser && curEffStatus === "pending") {
     statusBanner.className = "status-banner";
     statusBanner.innerHTML = `
       <span>⏳ <strong>Account Pending Approval:</strong> You can browse all equipment, photos, and schedules, but an administrator must approve your account before booking.</span>
       <span class="badge badge-amber">PENDING</span>
     `;
-  } else if (state.currentUser && state.currentUser.approval_status === "suspended") {
+  } else if (state.currentUser && curEffStatus === "suspended") {
     statusBanner.className = "status-banner suspended";
+    statusBanner.innerHTML = curValidMeta?.expired
+      ? `
+          <span>⛔ <strong>Account Expired &amp; Auto-Suspended:</strong> Your account validity ended on <strong>${esc(curValidMeta.ymd)}</strong>. Please contact the ICM Core Facility administrator to renew access.</span>
+          <span class="badge badge-red">EXPIRED</span>
+        `
+      : `
+          <span>⛔ <strong>Account Suspended:</strong> Please contact the ICM Core Facility administrator to restore booking privileges.</span>
+          <span class="badge badge-red">SUSPENDED</span>
+        `;
+  } else if (state.currentUser && curValidMeta && curValidMeta.daysLeft !== null && curValidMeta.daysLeft <= 14) {
+    statusBanner.className = "status-banner";
     statusBanner.innerHTML = `
-      <span>⛔ <strong>Account Suspended:</strong> Please contact the ICM Core Facility administrator to restore booking privileges.</span>
-      <span class="badge badge-red">SUSPENDED</span>
+      <span>🗓 <strong>Account Validity Notice:</strong> Your account is valid until <strong>${esc(curValidMeta.ymd)}</strong> (${curValidMeta.daysLeft === 0 ? "auto-suspends after today" : `${curValidMeta.daysLeft} day(s) remaining`}). Contact ICM Admin if you need an extension.</span>
+      <span class="badge badge-amber">EXPIRING SOON</span>
     `;
   } else {
     statusBanner.className = "status-banner hidden";
@@ -1856,9 +1905,19 @@ function buildAdminUsersHtml() {
         cmp = compareValues(ca, cb, dir);
         break;
       }
+      case "valid_until": {
+        const va = a.valid_until ? String(a.valid_until).slice(0, 10) : (dir === "asc" ? "9999-12-31" : "0000-01-01");
+        const vb = b.valid_until ? String(b.valid_until).slice(0, 10) : (dir === "asc" ? "9999-12-31" : "0000-01-01");
+        cmp = compareValues(va, vb, dir);
+        break;
+      }
       case "status":
       default:
-        cmp = compareValues(statusRank[a.approval_status] ?? 9, statusRank[b.approval_status] ?? 9, dir);
+        cmp = compareValues(
+          statusRank[getEffectiveApprovalStatus(a)] ?? 9,
+          statusRank[getEffectiveApprovalStatus(b)] ?? 9,
+          dir
+        );
         break;
     }
     return cmp || compareValues(a.full_name, b.full_name, "asc");
@@ -1869,23 +1928,27 @@ function buildAdminUsersHtml() {
       <div class="card-header">
         <div>
           <h3>User Approvals, Permissions &amp; Billing Tiers (${sorted.length})</h3>
-          <div class="text-soft" style="font-size:12px; margin-top:2px;">Add accounts directly, approve sign-ups, set charging tiers, or click any column header to sort.</div>
+          <div class="text-soft" style="font-size:12px; margin-top:2px;">Add accounts directly, approve sign-ups, set charging tiers or account validity dates (auto-suspends after the date set), or click any column header to sort.</div>
         </div>
         <button id="btn-admin-add-user" class="btn btn-sm btn-primary" type="button">+ Add User</button>
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr>${thSort("adminUsers", "full_name", "Name & Email")}${thSort("adminUsers", "pi_or_group", "PI / Group")}${thSort("adminUsers", "user_tier", "Billing Tier")}${thSort("adminUsers", "status", "Status")}${thSort("adminUsers", "role", "Role")}${thSort("adminUsers", "certified", "Certified", "desc")}<th>Actions</th></tr></thead>
+          <thead><tr>${thSort("adminUsers", "full_name", "Name & Email")}${thSort("adminUsers", "pi_or_group", "PI / Group")}${thSort("adminUsers", "user_tier", "Billing Tier")}${thSort("adminUsers", "status", "Status")}${thSort("adminUsers", "valid_until", "Valid Until")}${thSort("adminUsers", "role", "Role")}${thSort("adminUsers", "certified", "Certified", "desc")}<th>Actions</th></tr></thead>
           <tbody>
             ${sorted
               .map((u) => {
                 const permCount = getUserPermissionIds(u.id).length;
+                const effStatus = getEffectiveApprovalStatus(u);
+                const validMeta = getValidityMeta(u.valid_until);
                 const statusBadge =
-                  u.approval_status === "approved"
+                  effStatus === "approved"
                     ? '<span class="badge badge-green">Approved</span>'
-                    : u.approval_status === "pending"
+                    : effStatus === "pending"
                       ? '<span class="badge badge-amber">Pending</span>'
-                      : '<span class="badge badge-red">Suspended</span>';
+                      : validMeta.expired
+                        ? '<span class="badge badge-red">Suspended</span><div class="form-hint" style="color:var(--red-600);">Expired</div>'
+                        : '<span class="badge badge-red">Suspended</span>';
                 return `
                   <tr>
                     <td><strong>${esc(u.full_name)}</strong><div class="form-hint">${esc(u.email)}${u.phone ? ` · ☎ ${esc(u.phone)}` : ""}</div></td>
@@ -1896,17 +1959,31 @@ function buildAdminUsersHtml() {
                       </select>
                     </td>
                     <td>${statusBadge}</td>
+                    <td>
+                      <div style="display:flex; align-items:center; gap:4px;">
+                        <input
+                          type="date"
+                          class="input-sm"
+                          style="min-width:130px; padding:4px 6px;"
+                          data-user-valid-until="${esc(u.id)}"
+                          value="${esc(validMeta.ymd)}"
+                          aria-label="Account valid until date for ${esc(u.full_name)}"
+                        />
+                        ${validMeta.ymd ? `<button type="button" class="btn btn-xs btn-secondary" data-user-clear-valid="${esc(u.id)}" title="Remove expiry date (no expiry)" style="padding:3px 6px;">&times;</button>` : ""}
+                      </div>
+                      <div class="form-hint" style="${validMeta.style}">${esc(validMeta.text)}</div>
+                    </td>
                     <td>${u.role === "admin" ? '<span class="badge badge-teal">Admin</span>' : '<span class="badge badge-slate">User</span>'}</td>
                     <td>${u.role === "admin" ? "All" : `${permCount} items`}</td>
                     <td>
                       <div class="flex-gap">
-                        ${u.approval_status !== "approved" ? `<button class="btn btn-xs btn-primary" data-user-approve="${esc(u.id)}" type="button">Approve</button>` : ""}
+                        ${effStatus !== "approved" ? `<button class="btn btn-xs btn-primary" data-user-approve="${esc(u.id)}" type="button">${validMeta.expired ? "Renew" : "Approve"}</button>` : ""}
                         <button class="btn btn-xs btn-secondary" data-user-edit="${esc(u.id)}" type="button">Edit</button>
                         <button class="btn btn-xs btn-secondary" data-user-perms="${esc(u.id)}" type="button">Permissions</button>
                         ${
                           u.id !== state.currentUser.id
                             ? `<button class="btn btn-xs btn-secondary" data-user-toggle-role="${esc(u.id)}" type="button">${u.role === "admin" ? "Demote" : "Make Admin"}</button>
-                               ${u.approval_status !== "suspended" ? `<button class="btn btn-xs btn-danger-outline" data-user-suspend="${esc(u.id)}" type="button">Suspend</button>` : ""}`
+                               ${effStatus !== "suspended" ? `<button class="btn btn-xs btn-danger-outline" data-user-suspend="${esc(u.id)}" type="button">Suspend</button>` : ""}`
                             : ""
                         }
                       </div>
@@ -1920,6 +1997,64 @@ function buildAdminUsersHtml() {
       </div>
     </div>
   `;
+}
+
+function openApproveRenewModal(user) {
+  const defaultNewDate = addMonthsYMD(todayYMD(), 12);
+  openModal({
+    title: `Renew & Approve — ${user.full_name}`,
+    bodyHtml: `
+      <p class="text-muted" style="margin-top:0;">
+        This account expired on <strong>${esc(String(user.valid_until).slice(0, 10))}</strong> and was auto-suspended.
+        Set a new validity date (or leave blank for no expiry) to reactivate the account.
+      </p>
+      <div class="form-field">
+        <label>New Account Valid Until (Optional)</label>
+        <input id="ar-valid-until" type="date" min="${esc(todayYMD())}" value="${esc(defaultNewDate)}" />
+        <div class="flex-gap" style="margin-top:6px;">
+          <button type="button" class="btn btn-xs btn-secondary" data-ar-preset="6">+6 Months</button>
+          <button type="button" class="btn btn-xs btn-secondary" data-ar-preset="12">+1 Year</button>
+          <button type="button" class="btn btn-xs btn-secondary" data-ar-preset="0">No Expiry</button>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button class="btn btn-secondary" id="ar-cancel" type="button">Cancel</button>
+      <button class="btn btn-primary" id="ar-confirm" type="button">Approve &amp; Renew</button>
+    `,
+    onOpen: (dialog) => {
+      const dateInput = dialog.querySelector("#ar-valid-until");
+      dialog.querySelectorAll("[data-ar-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const m = Number(btn.dataset.arPreset);
+          dateInput.value = m > 0 ? addMonthsYMD(todayYMD(), m) : "";
+        });
+      });
+      dialog.querySelector("#ar-cancel").addEventListener("click", closeModal);
+      dialog.querySelector("#ar-confirm").addEventListener("click", async () => {
+        const chosen = dateInput.value.trim() || null;
+        if (chosen && chosen < todayYMD()) {
+          toast("Please choose today or a future date (or leave blank for no expiry).", "error");
+          return;
+        }
+        try {
+          applySnapshot(
+            await db.updateProfile(
+              user.id,
+              { approval_status: "approved", valid_until: chosen },
+              true,
+              state.systemSettings.email_notifications_enabled
+            )
+          );
+          closeModal();
+          renderAll();
+          toast(chosen ? `User approved & valid until ${chosen}.` : "User approved with no expiry.");
+        } catch (err) {
+          toast(err.message, "error");
+        }
+      });
+    },
+  });
 }
 
 function bindAdminUsersEvents(root) {
@@ -1945,8 +2080,52 @@ function bindAdminUsersEvents(root) {
       }
     });
   });
+  root.querySelectorAll("[data-user-valid-until]").forEach((inp) => {
+    inp.addEventListener("change", async () => {
+      const targetId = inp.dataset.userValidUntil;
+      const val = inp.value.trim() || null;
+      if (targetId === state.currentUser.id && val && val < todayYMD()) {
+        toast("You cannot set a past expiry date on your own Admin account.", "error");
+        renderAdminView();
+        return;
+      }
+      try {
+        const patch = { valid_until: val };
+        if (val && val < todayYMD()) patch.approval_status = "suspended";
+        applySnapshot(await db.updateProfile(targetId, patch));
+        renderAll();
+        toast(
+          !val
+            ? "Account expiry removed (no expiry)."
+            : val < todayYMD()
+              ? `Validity date set to ${val} — account auto-suspended.`
+              : `Account valid until ${val}.`,
+          val && val < todayYMD() ? "warning" : "info"
+        );
+      } catch (err) {
+        toast(err.message, "error");
+        renderAdminView();
+      }
+    });
+  });
+  root.querySelectorAll("[data-user-clear-valid]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        applySnapshot(await db.updateProfile(btn.dataset.userClearValid, { valid_until: null }));
+        renderAll();
+        toast("Account expiry removed (no expiry).");
+      } catch (err) {
+        toast(err.message, "error");
+      }
+    });
+  });
   root.querySelectorAll("[data-user-approve]").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      const target = state.profiles.find((p) => p.id === btn.dataset.userApprove);
+      if (target && isAccountExpired(target)) {
+        openApproveRenewModal(target);
+        return;
+      }
       try {
         applySnapshot(await db.updateProfile(btn.dataset.userApprove, { approval_status: "approved" }, true, state.systemSettings.email_notifications_enabled));
         renderAll();
@@ -2378,7 +2557,7 @@ function openBookingModal({ existing = null, resourceId = null, dateYMD = null, 
   const initialExtra = existing?.extra_details || {};
 
   const userOptions = isAdmin()
-    ? state.profiles.filter((p) => p.approval_status === "approved").map((p) => `<option value="${esc(p.id)}" ${p.id === initialUserId ? "selected" : ""}>${esc(p.full_name)} (${esc(p.pi_or_group || p.email)})</option>`).join("")
+    ? state.profiles.filter((p) => getEffectiveApprovalStatus(p) === "approved").map((p) => `<option value="${esc(p.id)}" ${p.id === initialUserId ? "selected" : ""}>${esc(p.full_name)} (${esc(p.pi_or_group || p.email)})</option>`).join("")
     : "";
 
   const bodyHtml = `
@@ -3108,12 +3287,22 @@ function openAddUserModal() {
             ${USER_TIERS.map((t) => `<option value="${t.key}" ${t.key === "icm_pi" ? "selected" : ""}>${esc(t.label)}</option>`).join("")}
           </select>
         </div>
-        <div class="form-field full">
+        <div class="form-field">
           <label>Account Role</label>
           <select id="au-role">
             <option value="user" selected>User (standard researcher)</option>
             <option value="admin">Admin (full console access)</option>
           </select>
+        </div>
+        <div class="form-field">
+          <label>Account Valid Until (Optional)</label>
+          <input id="au-valid-until" type="date" />
+          <div class="flex-gap" style="margin-top:4px;">
+            <button type="button" class="btn btn-xs btn-secondary" data-au-valid-preset="6">+6 Mo</button>
+            <button type="button" class="btn btn-xs btn-secondary" data-au-valid-preset="12">+1 Yr</button>
+            <button type="button" class="btn btn-xs btn-secondary" data-au-valid-preset="0">No Expiry</button>
+          </div>
+          <span class="form-hint">Auto-suspends after this date (HKT). Leave blank for no expiry.</span>
         </div>
         <div class="form-field full">
           <details class="photo-url-details" style="margin-top:2px;">
@@ -3129,9 +3318,16 @@ function openAddUserModal() {
     footerHtml: `<button class="btn btn-secondary" id="au-cancel" type="button">Cancel</button><button class="btn btn-primary" id="au-submit" type="button">Create User</button>`,
     onOpen: (dialog) => {
       const passInput = dialog.querySelector("#au-pass");
+      const validInput = dialog.querySelector("#au-valid-until");
       const submitBtn = dialog.querySelector("#au-submit");
       dialog.querySelector("#au-gen-pass").addEventListener("click", () => {
         passInput.value = generateTempPassword(12);
+      });
+      dialog.querySelectorAll("[data-au-valid-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const m = Number(btn.dataset.auValidPreset);
+          validInput.value = m > 0 ? addMonthsYMD(todayYMD(), m) : "";
+        });
       });
       dialog.querySelector("#au-cancel").addEventListener("click", closeModal);
       submitBtn.addEventListener("click", async () => {
@@ -3159,6 +3355,7 @@ function openAddUserModal() {
             phone: dialog.querySelector("#au-phone").value.trim(),
             user_tier: dialog.querySelector("#au-tier").value,
             role: dialog.querySelector("#au-role").value,
+            valid_until: validInput.value.trim() || null,
             resource_ids,
           });
           applySnapshot(snapshot);
@@ -3197,6 +3394,8 @@ function openAddUserModal() {
 
 function openEditUserModal(user) {
   const isSelf = user.id === state.currentUser?.id;
+  const effStatus = getEffectiveApprovalStatus(user);
+  const currentValid = user.valid_until ? String(user.valid_until).slice(0, 10) : "";
   openModal({
     title: `Edit User — ${user.full_name}`,
     bodyHtml: `
@@ -3206,12 +3405,32 @@ function openEditUserModal(user) {
         <div class="form-field"><label>PI / Research Group</label><input id="eu-pi" type="text" value="${esc(user.pi_or_group || "")}" /></div>
         <div class="form-field"><label>Position / Role Title</label><input id="eu-dept" type="text" value="${esc(user.department_or_role || "")}" /></div>
         <div class="form-field"><label>Phone</label><input id="eu-phone" type="text" value="${esc(user.phone || "")}" /></div>
-        <div class="form-field full">
+        <div class="form-field">
           <label>Billing Tier</label>
           <select id="eu-tier">
             ${USER_TIERS.map((t) => `<option value="${t.key}" ${(user.user_tier || "icm_pi") === t.key ? "selected" : ""}>${esc(t.label)}</option>`).join("")}
           </select>
         </div>
+        <div class="form-field">
+          <label>Account Valid Until (Optional)</label>
+          <input id="eu-valid-until" type="date" value="${esc(currentValid)}" />
+          <div class="flex-gap" style="margin-top:4px;">
+            <button type="button" class="btn btn-xs btn-secondary" data-eu-valid-preset="6">+6 Mo</button>
+            <button type="button" class="btn btn-xs btn-secondary" data-eu-valid-preset="12">+1 Yr</button>
+            <button type="button" class="btn btn-xs btn-secondary" data-eu-valid-preset="0">No Expiry</button>
+          </div>
+          <span class="form-hint">Auto-suspends after this date (HKT). Leave blank for no expiry.</span>
+        </div>
+        ${
+          effStatus === "suspended"
+            ? `<div class="form-field full">
+                 <label class="checkbox-row">
+                   <input id="eu-reactivate" type="checkbox" ${isAccountExpired(user) ? "checked" : ""} />
+                   <span>Reactivate account (set status back to Approved when saving a valid/blank date)</span>
+                 </label>
+               </div>`
+            : ""
+        }
         <div class="form-field full">
           <label>Reset Password (optional — leave blank to keep current; 8+ chars: A–Z, a–z, 0–9 &amp; symbol)</label>
           <input id="eu-new-pass" type="text" placeholder="e.g., IcmUser#2026" style="font-family:monospace;" />
@@ -3224,6 +3443,13 @@ function openEditUserModal(user) {
       <button class="btn btn-primary" id="eu-save" type="button">Save Changes</button>
     `,
     onOpen: (dialog) => {
+      const validInput = dialog.querySelector("#eu-valid-until");
+      dialog.querySelectorAll("[data-eu-valid-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const m = Number(btn.dataset.euValidPreset);
+          validInput.value = m > 0 ? addMonthsYMD(todayYMD(), m) : "";
+        });
+      });
       dialog.querySelector("#eu-cancel").addEventListener("click", closeModal);
       const delBtn = dialog.querySelector("#eu-delete");
       if (delBtn) {
@@ -3240,26 +3466,46 @@ function openEditUserModal(user) {
       dialog.querySelector("#eu-save").addEventListener("click", async () => {
         const full_name = dialog.querySelector("#eu-name").value.trim();
         if (!full_name) { toast("Full name is required.", "error"); return; }
+        const newValid = validInput.value.trim() || null;
+        if (isSelf && newValid && newValid < todayYMD()) {
+          toast("You cannot set a past expiry date on your own Admin account.", "error");
+          return;
+        }
         const newPass = dialog.querySelector("#eu-new-pass").value;
         if (newPass && !evaluatePasswordRules(newPass).valid) {
           toast("New password must be 8+ characters with uppercase, lowercase, number, and symbol.", "error");
           return;
         }
+        const reactivateEl = dialog.querySelector("#eu-reactivate");
+        const patch = {
+          full_name,
+          pi_or_group: dialog.querySelector("#eu-pi").value.trim(),
+          department_or_role: dialog.querySelector("#eu-dept").value.trim(),
+          phone: dialog.querySelector("#eu-phone").value.trim(),
+          user_tier: dialog.querySelector("#eu-tier").value,
+          valid_until: newValid,
+        };
+        if (newValid && newValid < todayYMD()) {
+          patch.approval_status = "suspended";
+        } else if (reactivateEl && reactivateEl.checked) {
+          patch.approval_status = "approved";
+        }
         try {
-          let snap = await db.updateProfile(user.id, {
-            full_name,
-            pi_or_group: dialog.querySelector("#eu-pi").value.trim(),
-            department_or_role: dialog.querySelector("#eu-dept").value.trim(),
-            phone: dialog.querySelector("#eu-phone").value.trim(),
-            user_tier: dialog.querySelector("#eu-tier").value,
-          });
+          let snap = await db.updateProfile(user.id, patch);
           if (newPass) {
             snap = await db.adminResetPassword(user.id, newPass);
           }
           applySnapshot(snap);
           closeModal();
           renderAll();
-          toast(newPass ? "User profile & password updated." : "User profile updated.");
+          toast(
+            patch.approval_status === "suspended"
+              ? "User updated — validity date is in the past so account was auto-suspended."
+              : newPass
+                ? "User profile & password updated."
+                : "User profile updated.",
+            patch.approval_status === "suspended" ? "warning" : "info"
+          );
         } catch (err) { toast(err.message, "error"); }
       });
     },
