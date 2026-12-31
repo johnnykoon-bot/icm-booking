@@ -1,4 +1,4 @@
-// ICM Resource & Equipment Scheduler — Pure Rules, Date Helpers, Calendar & CSV Export
+// ICM Resource & Equipment Scheduler — Pure Rules, Fee Calculator, Date Helpers, Calendar & CSV Export
 
 function pad2(n) {
   return String(n).padStart(2, "0");
@@ -21,14 +21,29 @@ export function addDays(ymd, delta) {
 }
 
 export function getMondayOfWeek(dateInput) {
-  const d = typeof dateInput === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)
-    ? parseYMD(dateInput)
-    : new Date(dateInput);
+  const d =
+    typeof dateInput === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)
+      ? parseYMD(dateInput)
+      : new Date(dateInput);
   d.setHours(0, 0, 0, 0);
   const day = d.getDay(); // 0=Sun, 1=Mon, ..., 6=Sat
   const diff = day === 0 ? -6 : 1 - day;
   d.setDate(d.getDate() + diff);
   return d;
+}
+
+// ISO weekday in HKT: 1=Mon .. 7=Sun
+export function getISODayOfWeek(isoOrYmd) {
+  const isoStr = /^\d{4}-\d{2}-\d{2}$/.test(String(isoOrYmd))
+    ? `${isoOrYmd}T12:00:00+08:00`
+    : isoOrYmd;
+  const d = new Date(isoStr);
+  const short = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Hong_Kong",
+    weekday: "short",
+  }).format(d);
+  const map = { Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6, Sun: 7 };
+  return map[short] || 1;
 }
 
 export function parseSlotToISO(ymd, hhmm) {
@@ -125,6 +140,152 @@ export function roundHours(value) {
   return Math.round(Number(value || 0) * 100) / 100;
 }
 
+export function roundMoney(value) {
+  return Math.round(Number(value || 0) * 100) / 100;
+}
+
+// ============================================================================
+// Schedule Availability & 3-Tier Billing Helpers
+// ============================================================================
+
+export function formatScheduleHours(resource) {
+  if (!resource) return "—";
+  const days = Array.isArray(resource.available_days) && resource.available_days.length > 0
+    ? [...resource.available_days].sort((a, b) => a - b)
+    : [1, 2, 3, 4, 5, 6];
+  const dayNames = { 1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun" };
+  let dayLabel = "";
+  if (days.join(",") === "1,2,3,4,5,6") dayLabel = "Mon–Sat";
+  else if (days.join(",") === "1,2,3,4,5") dayLabel = "Mon–Fri";
+  else if (days.join(",") === "1,2,3,4,5,6,7") dayLabel = "Daily";
+  else dayLabel = days.map((d) => dayNames[d] || d).join(", ");
+  return `${dayLabel} ${resource.open_time || "08:00"}–${resource.close_time || "23:00"}`;
+}
+
+export function isResourceOpenOnDay(resource, ymd) {
+  const days = Array.isArray(resource?.available_days) && resource.available_days.length > 0
+    ? resource.available_days.map(Number)
+    : [1, 2, 3, 4, 5, 6];
+  const isoDay = getISODayOfWeek(ymd);
+  return days.includes(isoDay);
+}
+
+export function getRateForTier(resource, billingTier = "icm_pi") {
+  if (!resource || billingTier === "icm_staff") return 0;
+  if (billingTier === "non_icm_pi") return Number(resource.rate_non_icm_pi || 0);
+  if (billingTier === "external") return Number(resource.rate_external || 0);
+  return Number(resource.rate_icm_pi || 0);
+}
+
+export function getBillingTierLabel(tier) {
+  const map = {
+    icm_staff: "ICM Staff",
+    icm_pi: "ICM PI",
+    non_icm_pi: "Non-ICM PI",
+    external: "External",
+  };
+  return map[tier] || "ICM PI";
+}
+
+export function getBillingUnitShort(unit) {
+  const map = {
+    "per hour": "/hr",
+    "per run": "/run",
+    "per miniplate": "/miniplate",
+    "per disc": "/disc",
+    "per block": "/block",
+    "per day": "/day",
+    free: "Free",
+  };
+  return map[unit] || "";
+}
+
+export function isUnitQuantityBased(resource) {
+  const u = resource?.billing_unit || "per hour";
+  return ["per block", "per miniplate", "per disc", "per run", "per day"].includes(u);
+}
+
+export function getUnitLabelPlural(unit) {
+  const map = {
+    "per block": "Blocks",
+    "per miniplate": "Miniplates",
+    "per disc": "Diagnostic Discs",
+    "per run": "Runs",
+    "per day": "Days",
+  };
+  return map[unit] || "Units";
+}
+
+export function formatFeeSummary(resource) {
+  if (!resource) return "—";
+  const unit = resource.billing_unit || "per hour";
+  const r1 = Number(resource.rate_icm_pi || 0);
+  const r2 = Number(resource.rate_non_icm_pi || 0);
+  const r3 = Number(resource.rate_external || 0);
+  if (unit === "free" || (r1 === 0 && r2 === 0 && r3 === 0)) {
+    return "Free of charge";
+  }
+  const suffix = getBillingUnitShort(unit);
+  if (r1 === r2 && r2 === r3) {
+    return `HK$${r1} ${suffix}`;
+  }
+  return `ICM-PI HK$${r1} · Non-ICM HK$${r2} · Ext HK$${r3} ${suffix}`;
+}
+
+export function calculateEstimatedFee({
+  resource,
+  startTime,
+  endTime,
+  billingTier = "icm_pi",
+  unitsCount = 1,
+}) {
+  if (!resource) return { amount: 0, rate: 0, billableUnits: 0, unitLabel: "hr", explanation: "No resource selected" };
+  const unit = resource.billing_unit || "per hour";
+  const rate = getRateForTier(resource, billingTier);
+  if (unit === "free" || billingTier === "icm_staff" || rate === 0) {
+    return {
+      amount: 0,
+      rate,
+      billableUnits: 0,
+      unitLabel: unit,
+      explanation: billingTier === "icm_staff" ? "ICM internal staff rate (HK$0)" : "No charge",
+    };
+  }
+
+  if (unit === "per hour") {
+    const rawHours = diffHours(startTime, endTime);
+    const billableHours = resource.round_up_hour ? Math.ceil(rawHours) : roundHours(rawHours);
+    const amount = roundMoney(billableHours * rate);
+    return {
+      amount,
+      rate,
+      billableUnits: billableHours,
+      unitLabel: "hr",
+      explanation: resource.round_up_hour && billableHours !== roundHours(rawHours)
+        ? `${roundHours(rawHours)} h rounded up to ${billableHours} h × HK$${rate}/hr`
+        : `${billableHours} h × HK$${rate}/hr`,
+    };
+  }
+
+  const minU = Math.max(1, Number(resource.min_units || 1));
+  const rawU = Math.max(1, Math.round(Number(unitsCount || 1)));
+  const effectiveU = Math.max(rawU, minU);
+  const amount = roundMoney(effectiveU * rate);
+  return {
+    amount,
+    rate,
+    billableUnits: effectiveU,
+    unitLabel: unit.replace(/^per\s+/, ""),
+    explanation: effectiveU > rawU
+      ? `${effectiveU} (min ${minU}) × HK$${rate} ${unit}`
+      : `${effectiveU} × HK$${rate} ${unit}`,
+  };
+}
+
+// ============================================================================
+// Usage Computation (Weekly & Daily)
+// ============================================================================
+
 export function computeWeeklyUsage({
   userId,
   resourceId,
@@ -161,6 +322,39 @@ export function computeWeeklyUsage({
     weekEndYMD: addDays(weekEndYMD, -1),
     resourceHours: roundHours(resourceHours),
     globalHours: roundHours(globalHours),
+  };
+}
+
+export function computeDailyUsage({
+  userId,
+  resourceId,
+  dayRefIso,
+  existingReservations,
+  excludeReservationId = null,
+}) {
+  const dayYMD = formatHKTDateYMD(dayRefIso);
+  const dayStartMs = new Date(`${dayYMD}T00:00:00+08:00`).getTime();
+  const dayEndMs = new Date(`${addDays(dayYMD, 1)}T00:00:00+08:00`).getTime();
+
+  let resourceHours = 0;
+  let bookingCount = 0;
+
+  for (const r of existingReservations || []) {
+    if (r.status !== "confirmed" || r.booking_type !== "reservation") continue;
+    if (r.user_id !== userId) continue;
+    if (resourceId && r.resource_id !== resourceId) continue;
+    if (excludeReservationId && r.id === excludeReservationId) continue;
+    const sMs = new Date(r.start_time).getTime();
+    if (sMs >= dayStartMs && sMs < dayEndMs) {
+      resourceHours += diffHours(r.start_time, r.end_time);
+      bookingCount += 1;
+    }
+  }
+
+  return {
+    dayYMD,
+    resourceHours: roundHours(resourceHours),
+    bookingCount,
   };
 }
 
@@ -209,7 +403,8 @@ export function validateBooking({
 
   const startMs = new Date(draft.start_time).getTime();
   const endMs = new Date(draft.end_time).getTime();
-  const durationMins = Number.isNaN(startMs) || Number.isNaN(endMs) ? 0 : Math.round((endMs - startMs) / 60000);
+  const durationMins =
+    Number.isNaN(startMs) || Number.isNaN(endMs) ? 0 : Math.round((endMs - startMs) / 60000);
   const durationHrs = roundHours(durationMins / 60);
 
   if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
@@ -274,6 +469,16 @@ export function validateBooking({
       })
     : { weekStartYMD: "", weekEndYMD: "", resourceHours: 0, globalHours: 0 };
 
+  const dailyUsage = !Number.isNaN(startMs)
+    ? computeDailyUsage({
+        userId: targetUserId,
+        resourceId: resource.id,
+        dayRefIso: draft.start_time,
+        existingReservations,
+        excludeReservationId: draft.id || null,
+      })
+    : { dayYMD: "", resourceHours: 0, bookingCount: 0 };
+
   const effectiveResourceQuota =
     userProfile?.weekly_quota_hours_override !== null &&
     userProfile?.weekly_quota_hours_override !== undefined &&
@@ -314,10 +519,48 @@ export function validateBooking({
       });
     }
 
+    // Operating days & hours check
+    if (!Number.isNaN(startMs) && !Number.isNaN(endMs)) {
+      const startDayYMD = formatHKTDateYMD(draft.start_time);
+      const endDayYMD = formatHKTDateYMD(draft.end_time);
+      const openOk = isResourceOpenOnDay(resource, startDayYMD);
+      if (!openOk) {
+        addCheck(
+          "schedule_hours",
+          "Operating schedule",
+          false,
+          `Closed on this day. Schedule: ${formatScheduleHours(resource)}.`
+        );
+      } else if (startDayYMD === endDayYMD) {
+        const sMin = timeStringToMinutes(formatTimeHHMM(draft.start_time));
+        const eMin = timeStringToMinutes(formatTimeHHMM(draft.end_time));
+        const openMin = timeStringToMinutes(resource.open_time || "08:00");
+        const closeMin = timeStringToMinutes(resource.close_time || "23:00");
+        const inHours = sMin >= openMin && eMin <= closeMin;
+        addCheck(
+          "schedule_hours",
+          "Operating hours",
+          inHours,
+          inHours
+            ? formatScheduleHours(resource)
+            : `Outside operating hours (${formatScheduleHours(resource)}).`
+        );
+      } else {
+        checks.push({
+          id: "schedule_hours",
+          label: "Operating hours",
+          passed: true,
+          detail: "Multi-day booking",
+        });
+      }
+    }
+
     // Past grace period (15 min)
     const graceMs = now.getTime() - 15 * 60 * 1000;
     const isEditingUnchangedStart =
-      draft.id && draft.original_start_time && new Date(draft.original_start_time).getTime() === startMs;
+      draft.id &&
+      draft.original_start_time &&
+      new Date(draft.original_start_time).getTime() === startMs;
     if (!Number.isNaN(startMs) && !isEditingUnchangedStart && startMs < graceMs) {
       addCheck("not_past", "Not in the past", false, "Cannot schedule a booking in the past.");
     } else {
@@ -351,6 +594,36 @@ export function validateBooking({
         `Advance window (≤${maxAdv} days)`,
         ok,
         ok ? "Within window" : `You can only book up to ${maxAdv} days in advance.`
+      );
+    }
+
+    // Daily hour quota
+    if (resource.daily_quota_hours !== null && resource.daily_quota_hours !== undefined && resource.daily_quota_hours !== "") {
+      const dCap = Number(resource.daily_quota_hours);
+      const projected = roundHours(dailyUsage.resourceHours + durationHrs);
+      const ok = projected <= dCap;
+      addCheck(
+        "daily_quota",
+        "Daily hour quota",
+        ok,
+        ok
+          ? `${projected} / ${dCap} h today`
+          : `Daily limit exceeded (${projected} h > ${dCap} h/day limit).`
+      );
+    }
+
+    // Max bookings per day
+    if (resource.max_bookings_per_day !== null && resource.max_bookings_per_day !== undefined && resource.max_bookings_per_day !== "") {
+      const maxCount = Number(resource.max_bookings_per_day);
+      const projectedCount = dailyUsage.bookingCount + 1;
+      const ok = projectedCount <= maxCount;
+      addCheck(
+        "daily_count",
+        "Daily booking limit",
+        ok,
+        ok
+          ? `${projectedCount} / ${maxCount} today`
+          : `Maximum ${maxCount} booking${maxCount > 1 ? "s" : ""} per day allowed.`
       );
     }
 
@@ -396,6 +669,8 @@ export function validateBooking({
       resourceQuotaHours: effectiveResourceQuota,
       globalUsedHours: usage.globalHours,
       globalQuotaHours: globalQuota,
+      dailyUsedHours: dailyUsage.resourceHours,
+      dailyBookingCount: dailyUsage.bookingCount,
     },
   };
 }
@@ -417,6 +692,18 @@ function escapeICS(str) {
 }
 
 export function generateICS(reservation, resource, ownerName = "") {
+  const extra = reservation.extra_details || {};
+  const extraLine =
+    extra.participants || extra.computer_setup || extra.provide_tea
+      ? `Room Setup: ${[
+          extra.participants ? `${extra.participants} participants` : "",
+          extra.computer_setup ? "Computer setup" : "",
+          extra.provide_tea ? "Tea service" : "",
+        ]
+          .filter(Boolean)
+          .join(", ")}`
+      : "";
+
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -434,6 +721,8 @@ export function generateICS(reservation, resource, ownerName = "") {
       [
         `Booked by: ${ownerName || reservation.user_name || ""}`,
         reservation.project_or_grant ? `Project/Grant: ${reservation.project_or_grant}` : "",
+        reservation.estimated_fee_hkd ? `Est. Fee: HK$${reservation.estimated_fee_hkd}` : "",
+        extraLine,
         reservation.notes ? `Notes: ${reservation.notes}` : "",
       ]
         .filter(Boolean)
@@ -460,6 +749,7 @@ export function buildGoogleCalendarUrl(reservation, resource) {
     dates: `${toICSDate(reservation.start_time)}/${toICSDate(reservation.end_time)}`,
     details: [
       reservation.project_or_grant ? `Project/Grant: ${reservation.project_or_grant}` : "",
+      reservation.estimated_fee_hkd ? `Est. Fee: HK$${reservation.estimated_fee_hkd}` : "",
       reservation.notes || "",
     ]
       .filter(Boolean)
@@ -482,7 +772,6 @@ export function downloadCSV(filename, headers, rows) {
     headers.map(escapeCSVCell).join(","),
     ...rows.map((row) => row.map(escapeCSVCell).join(",")),
   ];
-  // UTF-8 BOM ensures Microsoft Excel on Windows displays Chinese/special characters cleanly
   const blob = new Blob(["\uFEFF" + csvLines.join("\r\n")], {
     type: "text/csv;charset=utf-8;",
   });
@@ -498,4 +787,11 @@ export function downloadCSV(filename, headers, rows) {
 
 export function sanitizeHexColor(value, fallback = "#0f766e") {
   return /^#[0-9a-fA-F]{6}$/.test(String(value || "")) ? value : fallback;
+}
+
+export function safeImageUrl(value) {
+  const s = String(value || "").trim();
+  if (!s) return "";
+  if (s.startsWith("./") || s.startsWith("https://") || s.startsWith("http://")) return s;
+  return "";
 }

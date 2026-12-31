@@ -30,7 +30,13 @@ function enrichReservations(reservations, profiles, resources) {
       pi_or_group: owner?.pi_or_group || res.pi_or_group || "",
       resource_name: resource?.name || res.resource_name || "Resource",
       resource_category: resource?.category || res.resource_category || "instrument",
+      resource_group: resource?.sub_group || res.resource_group || "General",
       resource_location: resource?.location || res.resource_location || "",
+      resource_image: resource?.image_url || "",
+      billing_tier: res.billing_tier || owner?.user_tier || "icm_pi",
+      units_count: Number(res.units_count || 1),
+      estimated_fee_hkd: Number(res.estimated_fee_hkd || 0),
+      extra_details: res.extra_details || {},
     };
   });
 }
@@ -149,6 +155,7 @@ function createLocalDemoAdapter(config) {
         department_or_role: String(department_or_role || "").trim(),
         phone: String(phone || "").trim(),
         role: "user",
+        user_tier: "icm_pi",
         approval_status: state.system_settings?.require_admin_approval ? "pending" : "approved",
         weekly_quota_hours_override: null,
         created_at: new Date().toISOString(),
@@ -179,6 +186,10 @@ function createLocalDemoAdapter(config) {
         notes: String(payload.notes || "").trim(),
         start_time: payload.start_time,
         end_time: payload.end_time,
+        billing_tier: payload.billing_tier || "icm_pi",
+        units_count: Number(payload.units_count || 1),
+        estimated_fee_hkd: Number(payload.estimated_fee_hkd || 0),
+        extra_details: payload.extra_details || {},
         status: "confirmed",
         reminder_sent: false,
         created_at: nowIso,
@@ -480,6 +491,10 @@ function createSupabaseAdapter(config) {
           notes: String(payload.notes || "").trim(),
           start_time: payload.start_time,
           end_time: payload.end_time,
+          billing_tier: payload.billing_tier || "icm_pi",
+          units_count: Number(payload.units_count || 1),
+          estimated_fee_hkd: Number(payload.estimated_fee_hkd || 0),
+          extra_details: payload.extra_details || {},
           status: "confirmed",
         })
         .select("*")
