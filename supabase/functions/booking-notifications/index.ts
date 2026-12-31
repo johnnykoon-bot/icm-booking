@@ -4,10 +4,15 @@
 //
 // Deploy with:
 //   supabase functions deploy booking-notifications
-// Required secrets (optional — returns graceful 200 if RESEND_API_KEY is unset):
-//   supabase secrets set RESEND_API_KEY=re_xxxxxxxxx
-//   supabase secrets set FROM_EMAIL="ICM Scheduler <bookings@yourdomain.edu.hk>"
-//   supabase secrets set CRON_SECRET=some-long-random-string
+// Supports two email providers (automatically selects Gmail Relay if configured):
+//   Option A (Free, works with @cuhk.edu.hk without a custom domain):
+//     supabase secrets set GMAIL_RELAY_URL="https://script.google.com/macros/s/.../exec"
+//     supabase secrets set GMAIL_RELAY_SECRET="some-long-secret-phrase"
+//   Option B (Resend):
+//     supabase secrets set RESEND_API_KEY=re_xxxxxxxxx
+//     supabase secrets set FROM_EMAIL="ICM Scheduler <bookings@yourdomain.edu.hk>"
+//   Scheduled reminders secret:
+//     supabase secrets set CRON_SECRET=some-long-random-string
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
@@ -94,6 +99,90 @@ async function sendResendEmail(params: {
     return { ok: false, error: `Resend HTTP ${res.status}: ${errText}` };
   }
   return { ok: true };
+}
+
+async function sendViaGmailRelay(params: {
+  url: string;
+  secret: string;
+  to: string[];
+  subject: string;
+  html: string;
+  text: string;
+  senderName?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await fetch(params.url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      redirect: "follow",
+      body: JSON.stringify({
+        secret: params.secret,
+        to: params.to,
+        subject: params.subject,
+        html: params.html,
+        text: params.text,
+        senderName: params.senderName ?? "ICM Resource & Equipment Scheduler",
+      }),
+    });
+
+    const raw = await res.text();
+    if (!res.ok) {
+      return { ok: false, error: `Gmail Relay HTTP ${res.status}: ${raw.slice(0, 300)}` };
+    }
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      parsed = null;
+    }
+    if (parsed && parsed.ok === true) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      error: `Gmail Relay rejected: ${String(parsed?.error ?? raw.slice(0, 300))}`,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Gmail Relay request failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
+interface MailConfig {
+  gmailRelayUrl: string;
+  gmailRelaySecret: string;
+  resendApiKey: string;
+  fromEmail: string;
+}
+
+async function sendEmail(
+  config: MailConfig,
+  message: { to: string[]; subject: string; html: string; text: string },
+): Promise<{ ok: boolean; error?: string }> {
+  const result = config.gmailRelayUrl
+    ? await sendViaGmailRelay({
+        url: config.gmailRelayUrl,
+        secret: config.gmailRelaySecret,
+        to: message.to,
+        subject: message.subject,
+        html: message.html,
+        text: message.text,
+      })
+    : await sendResendEmail({
+        apiKey: config.resendApiKey,
+        from: config.fromEmail,
+        to: message.to,
+        subject: message.subject,
+        html: message.html,
+        text: message.text,
+      });
+
+  if (!result.ok) {
+    console.error("Email delivery failed:", result.error);
+  }
+  return result;
 }
 
 function buildBookingEmail(
@@ -255,10 +344,20 @@ Deno.serve(async (req: Request) => {
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
   const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
   const anonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+  const gmailRelayUrl = (Deno.env.get("GMAIL_RELAY_URL") ?? "").trim();
+  const gmailRelaySecret = Deno.env.get("GMAIL_RELAY_SECRET") ?? "";
   const resendApiKey = Deno.env.get("RESEND_API_KEY") ?? "";
   const fromEmail =
     Deno.env.get("FROM_EMAIL") ?? "ICM Scheduler <onboarding@resend.dev>";
   const cronSecret = Deno.env.get("CRON_SECRET") ?? "";
+
+  const mailConfig: MailConfig = {
+    gmailRelayUrl,
+    gmailRelaySecret,
+    resendApiKey,
+    fromEmail,
+  };
+  const provider = gmailRelayUrl ? "gmail_relay" : "resend";
 
   let payload: Record<string, unknown> = {};
   try {
@@ -269,10 +368,10 @@ Deno.serve(async (req: Request) => {
 
   const action = String(payload.action ?? "");
 
-  if (!resendApiKey) {
+  if (!gmailRelayUrl && !resendApiKey) {
     return jsonResponse({
       sent: false,
-      reason: "RESEND_API_KEY not configured",
+      reason: "Neither GMAIL_RELAY_URL nor RESEND_API_KEY is configured",
     });
   }
 
@@ -323,9 +422,7 @@ Deno.serve(async (req: Request) => {
         notes: row.notes ?? "",
       });
 
-      const result = await sendResendEmail({
-        apiKey: resendApiKey,
-        from: fromEmail,
+      const result = await sendEmail(mailConfig, {
         to: [profile.email],
         ...emailContent,
       });
@@ -343,6 +440,7 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse({
       sent: sentCount > 0,
+      provider,
       checked: (dueRows ?? []).length,
       sentCount,
       errors,
@@ -426,9 +524,7 @@ Deno.serve(async (req: Request) => {
         notes: row.notes ?? "",
       });
 
-      const userResult = await sendResendEmail({
-        apiKey: resendApiKey,
-        from: fromEmail,
+      const userResult = await sendEmail(mailConfig, {
         to: [profile.email],
         ...emailContent,
       });
@@ -460,9 +556,7 @@ Deno.serve(async (req: Request) => {
         notes: row.notes ?? "",
       });
 
-      const staffResult = await sendResendEmail({
-        apiKey: resendApiKey,
-        from: fromEmail,
+      const staffResult = await sendEmail(mailConfig, {
         to: staffRecipients,
         ...staffContent,
       });
@@ -472,6 +566,7 @@ Deno.serve(async (req: Request) => {
 
     return jsonResponse({
       sent: userSent || staffSent,
+      provider,
       userSent,
       staffSent,
       staffRecipients,
@@ -504,16 +599,14 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ sent: false, reason: "Target user not found" }, 404);
     }
 
-    const result = await sendResendEmail({
-      apiKey: resendApiKey,
-      from: fromEmail,
+    const result = await sendEmail(mailConfig, {
       to: [targetProfile.email],
       subject: "Your ICM Booking Account Has Been Approved",
       text: `Hello ${targetProfile.full_name},\n\nYour ICM Resource & Equipment Scheduler account has been approved. You can now sign in and reserve available instruments and shared rooms.`,
       html: `<p>Hello ${escapeHtml(targetProfile.full_name)},</p><p>Your <strong>ICM Resource &amp; Equipment Scheduler</strong> account has been approved. You can now sign in and reserve available instruments and shared rooms.</p>`,
     });
 
-    return jsonResponse({ sent: result.ok, error: result.error });
+    return jsonResponse({ sent: result.ok, provider, error: result.error });
   }
 
   return jsonResponse({ sent: false, error: `Unknown action: ${action}` }, 400);
