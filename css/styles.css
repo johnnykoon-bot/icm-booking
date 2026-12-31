@@ -1446,6 +1446,39 @@ table.data-table th {
   white-space: nowrap;
 }
 
+table.data-table th.sortable-th {
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.14s, color 0.14s;
+}
+
+table.data-table th.sortable-th:hover {
+  background: #e2e8f0;
+  color: var(--text);
+}
+
+table.data-table th.sortable-th.active {
+  background: var(--teal-50);
+  color: var(--teal-700);
+}
+
+table.data-table th.sortable-th .sort-th-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+table.data-table th.sortable-th .sort-icon {
+  font-size: 10px;
+  opacity: 0.45;
+  line-height: 1;
+}
+
+table.data-table th.sortable-th.active .sort-icon {
+  opacity: 1;
+  color: var(--teal-700);
+}
+
 table.data-table td {
   padding: 9px 11px;
   border-bottom: 1px solid var(--border-light);

@@ -58,6 +58,18 @@ const state = {
   searchQuery: "",
   authorizedOnly: false,
   announcementsCollapsed: false,
+  scheduleSort: "default",
+  resourceSort: "default",
+  adminResourceSearch: "",
+  sorts: {
+    adminResources: { key: "sort_order", dir: "asc" },
+    adminUsers: { key: "status", dir: "asc" },
+    myUpcoming: { key: "start_time", dir: "asc" },
+    myPast: { key: "start_time", dir: "desc" },
+    reportByResource: { key: "fee", dir: "desc" },
+    reportByPI: { key: "fee", dir: "desc" },
+    reportLog: { key: "start_time", dir: "desc" },
+  },
 
   adminSubTab: "users", // "users" | "resources" | "maintenance" | "settings"
 
@@ -134,6 +146,114 @@ function getUniqueContacts() {
         .filter(Boolean)
     ),
   ].sort();
+}
+
+function compareValues(a, b, dir = "asc") {
+  const aEmpty = a === null || a === undefined || a === "";
+  const bEmpty = b === null || b === undefined || b === "";
+  if (aEmpty && bEmpty) return 0;
+  if (aEmpty) return 1;
+  if (bEmpty) return -1;
+
+  const mult = dir === "desc" ? -1 : 1;
+  if (typeof a === "number" && typeof b === "number") {
+    return (a - b) * mult;
+  }
+  if (typeof a === "boolean" && typeof b === "boolean") {
+    return (Number(a) - Number(b)) * mult;
+  }
+  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" }) * mult;
+}
+
+function getCategoryOrderIndex(subGroup) {
+  const idx = RESOURCE_CATEGORIES.findIndex((c) => c.key === subGroup);
+  return idx === -1 ? 999 : idx;
+}
+
+function sortResourceList(list, sortKey = "default") {
+  const arr = [...list];
+  const byName = (a, b) => compareValues(a.name, b.name, "asc");
+  arr.sort((a, b) => {
+    switch (sortKey) {
+      case "name_asc":
+        return compareValues(a.name, b.name, "asc");
+      case "name_desc":
+        return compareValues(a.name, b.name, "desc");
+      case "group_asc":
+        return compareValues(a.sub_group || "", b.sub_group || "", "asc") || byName(a, b);
+      case "location_asc":
+        return compareValues(a.location || "", b.location || "", "asc") || byName(a, b);
+      case "schedule_asc":
+        return compareValues(formatScheduleHours(a), formatScheduleHours(b), "asc") || byName(a, b);
+      case "rate_asc":
+        return (
+          compareValues(Number(a.rate_icm_pi || 0), Number(b.rate_icm_pi || 0), "asc") ||
+          compareValues(Number(a.rate_non_icm_pi || 0), Number(b.rate_non_icm_pi || 0), "asc") ||
+          byName(a, b)
+        );
+      case "rate_desc":
+        return (
+          compareValues(Number(a.rate_icm_pi || 0), Number(b.rate_icm_pi || 0), "desc") ||
+          compareValues(Number(a.rate_non_icm_pi || 0), Number(b.rate_non_icm_pi || 0), "desc") ||
+          byName(a, b)
+        );
+      case "status_asc": {
+        const rank = (s) => (s === "available" ? 0 : 1);
+        return compareValues(rank(a.status), rank(b.status), "asc") || byName(a, b);
+      }
+      case "default":
+      default:
+        return (
+          compareValues(getCategoryOrderIndex(a.sub_group), getCategoryOrderIndex(b.sub_group), "asc") ||
+          compareValues(Number(a.sort_order ?? 999), Number(b.sort_order ?? 999), "asc") ||
+          byName(a, b)
+        );
+    }
+  });
+  return arr;
+}
+
+function buildResourceSortOptionsHtml(selectedKey = "default") {
+  const opts = [
+    ["default", "Sort: Default (By Category)"],
+    ["name_asc", "Item Name (A → Z)"],
+    ["name_desc", "Item Name (Z → A)"],
+    ["group_asc", "Category / Room (A → Z)"],
+    ["location_asc", "Room / Location (A → Z)"],
+    ["schedule_asc", "Schedule Hours"],
+    ["rate_asc", "Rate (Low → High)"],
+    ["rate_desc", "Rate (High → Low)"],
+    ["status_asc", "Status (Available First)"],
+  ];
+  return opts
+    .map(([val, label]) => `<option value="${val}" ${selectedKey === val ? "selected" : ""}>${esc(label)}</option>`)
+    .join("");
+}
+
+function thSort(tableId, colKey, label, defaultDir = "asc") {
+  const cur = state.sorts[tableId] || { key: "", dir: "asc" };
+  const active = cur.key === colKey;
+  const icon = active ? (cur.dir === "asc" ? "▲" : "▼") : "↕";
+  const ariaSort = active ? (cur.dir === "asc" ? "ascending" : "descending") : "none";
+  return `<th class="sortable-th${active ? " active" : ""}" data-sort-table="${esc(tableId)}" data-sort-key="${esc(colKey)}" data-sort-default="${esc(defaultDir)}" aria-sort="${ariaSort}" title="Click to sort by ${esc(label)}"><span class="sort-th-inner"><span>${esc(label)}</span><span class="sort-icon">${icon}</span></span></th>`;
+}
+
+function bindSortHeaders(root, tableHandlers) {
+  root.querySelectorAll("th.sortable-th[data-sort-table]").forEach((th) => {
+    th.addEventListener("click", () => {
+      const tableId = th.dataset.sortTable;
+      const colKey = th.dataset.sortKey;
+      const defaultDir = th.dataset.sortDefault || "asc";
+      const cur = state.sorts[tableId] || { key: "", dir: "asc" };
+      state.sorts[tableId] =
+        cur.key === colKey
+          ? { key: colKey, dir: cur.dir === "asc" ? "desc" : "asc" }
+          : { key: colKey, dir: defaultDir };
+      if (typeof tableHandlers[tableId] === "function") {
+        tableHandlers[tableId]();
+      }
+    });
+  });
 }
 
 function isAdmin() {
@@ -572,6 +692,9 @@ function renderScheduleView() {
             <option value="all">All Staff</option>
             ${contacts.map((c) => `<option value="${esc(c)}" ${state.contactFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
           </select>
+          <select id="select-sched-sort" aria-label="Sort equipment">
+            ${buildResourceSortOptionsHtml(state.scheduleSort)}
+          </select>
           <input id="input-sched-search" type="text" placeholder="Search equipment or room…" value="${esc(state.searchQuery)}" style="width:190px;" />
           <label class="checkbox-row" style="font-size:12.5px;">
             <input id="chk-authorized-only" type="checkbox" ${state.authorizedOnly ? "checked" : ""} />
@@ -672,6 +795,8 @@ function renderScheduleView() {
   if (bldgSel) bldgSel.addEventListener("change", (e) => { state.buildingFilter = e.target.value; renderScheduleView(); });
   const staffSel = root.querySelector("#select-contact-filter");
   if (staffSel) staffSel.addEventListener("change", (e) => { state.contactFilter = e.target.value; renderScheduleView(); });
+  const schedSortSel = root.querySelector("#select-sched-sort");
+  if (schedSortSel) schedSortSel.addEventListener("change", (e) => { state.scheduleSort = e.target.value; renderScheduleView(); });
   const searchInp = root.querySelector("#input-sched-search");
   if (searchInp) {
     searchInp.addEventListener("input", (e) => {
@@ -767,112 +892,122 @@ function buildDailyMatrixHtml(resources, ymd) {
     );
   }
 
-  const groups = getOrderedGroupsPresent(resources);
-  const rowsHtml = groups
-    .map((groupName) => {
-      const items = resources.filter((r) => (r.sub_group || "General") === groupName);
-      if (items.length === 0) return "";
-      const gColor = sanitizeHexColor(getCategoryColor(groupName));
+  const renderResourceRow = (r, gColor, showCategoryDot = false) => {
+    const openOnDay = isResourceOpenOnDay(r, ymd);
+    const rOpenMin = timeStringToMinutes(r.open_time || "08:00");
+    const rCloseMin = timeStringToMinutes(r.close_time || "23:00");
+    const isLockedForUser =
+      Boolean(state.currentUser) &&
+      !isAdmin() &&
+      r.requires_permission &&
+      !permIds.includes(r.id);
+    const isOut = r.status !== "available";
+    const color = sanitizeHexColor(r.color || gColor);
+    const img = safeImageUrl(r.image_url);
 
-      const groupRows = items
-        .map((r) => {
-          const openOnDay = isResourceOpenOnDay(r, ymd);
-          const rOpenMin = timeStringToMinutes(r.open_time || "08:00");
-          const rCloseMin = timeStringToMinutes(r.close_time || "23:00");
-          const isLockedForUser =
-            Boolean(state.currentUser) &&
-            !isAdmin() &&
-            r.requires_permission &&
-            !permIds.includes(r.id);
-          const isOut = r.status !== "available";
-          const color = sanitizeHexColor(r.color || gColor);
-          const img = safeImageUrl(r.image_url);
+    const slotCells = [];
+    for (let i = 0; i < totalSlots; i++) {
+      const mins = dayStartMin + i * slotMins;
+      const hhmm = minutesToTimeString(mins);
+      const isOffHours = !openOnDay || mins < rOpenMin || mins >= rCloseMin;
+      slotCells.push(
+        `<div class="matrix-slot ${mins % 60 === 0 ? "hour-start" : ""} ${isOffHours ? "off-hours" : isLockedForUser || isOut ? "locked" : ""}"
+              title="${esc(r.name)} — ${hhmm}${isOffHours ? " (Closed)" : ""}"
+              data-slot-resource="${esc(r.id)}"
+              data-slot-date="${esc(ymd)}"
+              data-slot-time="${hhmm}"></div>`
+      );
+    }
 
-          const slotCells = [];
-          for (let i = 0; i < totalSlots; i++) {
-            const mins = dayStartMin + i * slotMins;
-            const hhmm = minutesToTimeString(mins);
-            const isOffHours = !openOnDay || mins < rOpenMin || mins >= rCloseMin;
-            slotCells.push(
-              `<div class="matrix-slot ${mins % 60 === 0 ? "hour-start" : ""} ${isOffHours ? "off-hours" : isLockedForUser || isOut ? "locked" : ""}"
-                    title="${esc(r.name)} — ${hhmm}${isOffHours ? " (Closed)" : ""}"
-                    data-slot-resource="${esc(r.id)}"
-                    data-slot-date="${esc(ymd)}"
-                    data-slot-time="${hhmm}"></div>`
-            );
-          }
+    const resBlocks = state.reservations
+      .filter((b) => {
+        if (b.status !== "confirmed" || b.resource_id !== r.id) return false;
+        const s = new Date(b.start_time).getTime();
+        const e = new Date(b.end_time).getTime();
+        return s < dayEndMs && e > dayStartMs;
+      })
+      .map((b) => {
+        const sMs = Math.max(new Date(b.start_time).getTime(), dayStartMs);
+        const eMs = Math.min(new Date(b.end_time).getTime(), dayEndMs);
+        const leftPct = ((sMs - dayStartMs) / (dayEndMs - dayStartMs)) * 100;
+        const widthPct = Math.max(((eMs - sMs) / (dayEndMs - dayStartMs)) * 100, 2);
+        const isMine = state.currentUser && b.user_id === state.currentUser.id;
+        const isMaint = b.booking_type === "maintenance";
+        const sub = isMaint
+          ? "Maintenance / Blocked"
+          : `${b.user_name}${b.pi_or_group ? ` • ${b.pi_or_group}` : ""}`;
+        return `
+          <div class="booking-block ${isMine ? "mine" : ""} ${isMaint ? "maintenance" : ""}"
+               style="left:${leftPct}%; width:${widthPct}%; background:${color};"
+               data-reservation-id="${esc(b.id)}"
+               title="${esc(`${b.title}\n${formatTimeHHMM(b.start_time)}–${formatTimeHHMM(b.end_time)}\n${sub}`)}">
+            <div class="bb-title">${esc(b.title)}</div>
+            <div class="bb-sub">${esc(formatTimeHHMM(b.start_time))}–${esc(formatTimeHHMM(b.end_time))} · ${esc(sub)}</div>
+          </div>
+        `;
+      })
+      .join("");
 
-          const resBlocks = state.reservations
-            .filter((b) => {
-              if (b.status !== "confirmed" || b.resource_id !== r.id) return false;
-              const s = new Date(b.start_time).getTime();
-              const e = new Date(b.end_time).getTime();
-              return s < dayEndMs && e > dayStartMs;
-            })
-            .map((b) => {
-              const sMs = Math.max(new Date(b.start_time).getTime(), dayStartMs);
-              const eMs = Math.min(new Date(b.end_time).getTime(), dayEndMs);
-              const leftPct = ((sMs - dayStartMs) / (dayEndMs - dayStartMs)) * 100;
-              const widthPct = Math.max(((eMs - sMs) / (dayEndMs - dayStartMs)) * 100, 2);
-              const isMine = state.currentUser && b.user_id === state.currentUser.id;
-              const isMaint = b.booking_type === "maintenance";
-              const sub = isMaint
-                ? "Maintenance / Blocked"
-                : `${b.user_name}${b.pi_or_group ? ` • ${b.pi_or_group}` : ""}`;
-              return `
-                <div class="booking-block ${isMine ? "mine" : ""} ${isMaint ? "maintenance" : ""}"
-                     style="left:${leftPct}%; width:${widthPct}%; background:${color};"
-                     data-reservation-id="${esc(b.id)}"
-                     title="${esc(`${b.title}\n${formatTimeHHMM(b.start_time)}–${formatTimeHHMM(b.end_time)}\n${sub}`)}">
-                  <div class="bb-title">${esc(b.title)}</div>
-                  <div class="bb-sub">${esc(formatTimeHHMM(b.start_time))}–${esc(formatTimeHHMM(b.end_time))} · ${esc(sub)}</div>
-                </div>
-              `;
-            })
-            .join("");
+    const statusTag = isOut
+      ? '<span class="badge badge-red">Out of Service</span>'
+      : !openOnDay
+        ? '<span class="badge badge-slate">Closed Today</span>'
+        : r.requires_permission && state.currentUser
+          ? isAdmin() || permIds.includes(r.id)
+            ? '<span class="badge badge-green">✓ Auth</span>'
+            : '<span class="badge badge-amber">🔒</span>'
+          : "";
 
-          const statusTag = isOut
-            ? '<span class="badge badge-red">Out of Service</span>'
-            : !openOnDay
-              ? '<span class="badge badge-slate">Closed Today</span>'
-              : r.requires_permission && state.currentUser
-                ? isAdmin() || permIds.includes(r.id)
-                  ? '<span class="badge badge-green">✓ Auth</span>'
-                  : '<span class="badge badge-amber">🔒</span>'
-                : "";
+    const thumbHtml = img
+      ? `<img class="res-thumb" src="${esc(img)}" alt="${esc(r.name)}" loading="lazy" data-info-resource="${esc(r.id)}" title="Click for photo, SOP & HK$ rates" />`
+      : `<div class="res-thumb-placeholder" style="background:${color};" data-info-resource="${esc(r.id)}" title="Click for SOP & details">${getCategoryIcon(r.sub_group, r.is_conference_room)}</div>`;
 
-          const thumbHtml = img
-            ? `<img class="res-thumb" src="${esc(img)}" alt="${esc(r.name)}" loading="lazy" data-info-resource="${esc(r.id)}" title="Click for photo, SOP & HK$ rates" />`
-            : `<div class="res-thumb-placeholder" style="background:${color};" data-info-resource="${esc(r.id)}" title="Click for SOP & details">${getCategoryIcon(r.sub_group, r.is_conference_room)}</div>`;
+    return `
+      <div class="matrix-res-cell ${isOut ? "out-of-service" : ""}">
+        ${thumbHtml}
+        <div class="res-cell-info">
+          <div class="res-name-row">
+            <a href="javascript:void(0)" data-jump-weekly="${esc(r.id)}" title="Open weekly view: ${esc(r.name)}">${esc(r.name)}</a>
+          </div>
+          <div class="res-meta-row">
+            ${showCategoryDot ? `<span class="color-dot" style="width:7px; height:7px; display:inline-block; background:${color}; flex-shrink:0;" title="${esc(r.sub_group)}"></span>` : ""}
+            <span>${esc(formatScheduleHours(r))}</span>
+            ${statusTag}
+          </div>
+        </div>
+      </div>
+      <div class="matrix-track" style="grid-column: span ${totalSlots}; grid-template-columns: repeat(${totalSlots}, 1fr);">
+        ${slotCells.join("")}
+        ${nowLinePct !== null ? `<div class="now-line" style="left:${nowLinePct}%;"></div>` : ""}
+        ${resBlocks}
+      </div>
+    `;
+  };
 
-          return `
-            <div class="matrix-res-cell ${isOut ? "out-of-service" : ""}">
-              ${thumbHtml}
-              <div class="res-cell-info">
-                <div class="res-name-row">
-                  <a href="javascript:void(0)" data-jump-weekly="${esc(r.id)}" title="Open weekly view: ${esc(r.name)}">${esc(r.name)}</a>
-                </div>
-                <div class="res-meta-row">
-                  <span>${esc(formatScheduleHours(r))}</span>
-                  ${statusTag}
-                </div>
-              </div>
-            </div>
-            <div class="matrix-track" style="grid-column: span ${totalSlots}; grid-template-columns: repeat(${totalSlots}, 1fr);">
-              ${slotCells.join("")}
-              ${nowLinePct !== null ? `<div class="now-line" style="left:${nowLinePct}%;"></div>` : ""}
-              ${resBlocks}
-            </div>
-          `;
-        })
-        .join("");
-
-      return `<div class="matrix-group-row" style="border-left-color:${gColor};">
-                <span class="color-dot" style="background:${gColor};"></span>
-                <span>${esc(groupName)} (${items.length})</span>
-              </div>${groupRows}`;
-    })
-    .join("");
+  let rowsHtml = "";
+  if (state.scheduleSort && state.scheduleSort !== "default") {
+    const sortedFlat = sortResourceList(resources, state.scheduleSort);
+    rowsHtml = sortedFlat
+      .map((r) => renderResourceRow(r, getCategoryColor(r.sub_group), true))
+      .join("");
+  } else {
+    const groups = getOrderedGroupsPresent(resources);
+    rowsHtml = groups
+      .map((groupName) => {
+        const items = sortResourceList(
+          resources.filter((r) => (r.sub_group || "General") === groupName),
+          "default"
+        );
+        if (items.length === 0) return "";
+        const gColor = sanitizeHexColor(getCategoryColor(groupName));
+        const groupRows = items.map((r) => renderResourceRow(r, gColor, false)).join("");
+        return `<div class="matrix-group-row" style="border-left-color:${gColor};">
+                  <span class="color-dot" style="background:${gColor};"></span>
+                  <span>${esc(groupName)} (${items.length})</span>
+                </div>${groupRows}`;
+      })
+      .join("");
+  }
 
   return `
     <div class="matrix-scroll">
@@ -993,7 +1128,7 @@ function buildWeeklyCalendarHtml(weekDays) {
 // ============================================================================
 function renderResourcesView() {
   const root = document.getElementById("view-resources");
-  const filtered = filterResourcesBySharedControls();
+  const filtered = sortResourceList(filterResourcesBySharedControls(), state.resourceSort);
   const permIds = getUserPermissionIds(state.currentUser?.id);
   const contacts = getUniqueContacts();
 
@@ -1013,7 +1148,10 @@ function renderResourcesView() {
           <option value="all">All Staff</option>
           ${contacts.map((c) => `<option value="${esc(c)}" ${state.contactFilter === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
         </select>
-        <input id="res-dir-search" type="text" placeholder="Search name, room, SOP, staff…" value="${esc(state.searchQuery)}" style="width:240px;" />
+        <select id="res-sort-select" aria-label="Sort equipment">
+          ${buildResourceSortOptionsHtml(state.resourceSort)}
+        </select>
+        <input id="res-dir-search" type="text" placeholder="Search name, room, SOP, staff…" value="${esc(state.searchQuery)}" style="width:220px;" />
       </div>
     </div>
 
@@ -1095,6 +1233,7 @@ function renderResourcesView() {
   });
   root.querySelector("#res-bldg-filter").addEventListener("change", (e) => { state.buildingFilter = e.target.value; renderResourcesView(); });
   root.querySelector("#res-staff-filter").addEventListener("change", (e) => { state.contactFilter = e.target.value; renderResourcesView(); });
+  root.querySelector("#res-sort-select").addEventListener("change", (e) => { state.resourceSort = e.target.value; renderResourcesView(); });
   root.querySelector("#res-dir-search").addEventListener("input", (e) => {
     state.searchQuery = e.target.value;
     renderResourcesView();
@@ -1146,12 +1285,39 @@ function renderMyBookingsView() {
     return;
   }
 
+  const sortBookings = (list, sortSpec) => {
+    const { key, dir } = sortSpec || { key: "start_time", dir: "asc" };
+    return [...list].sort((a, b) => {
+      switch (key) {
+        case "title":
+          return compareValues(a.title, b.title, dir);
+        case "resource_name":
+          return compareValues(a.resource_name, b.resource_name, dir);
+        case "duration":
+          return compareValues(diffHours(a.start_time, a.end_time), diffHours(b.start_time, b.end_time), dir);
+        case "fee":
+          return compareValues(Number(a.estimated_fee_hkd || 0), Number(b.estimated_fee_hkd || 0), dir);
+        case "status": {
+          const lbl = (x) => (x.status === "cancelled" ? "Cancelled" : x.booking_type === "maintenance" ? "Maintenance" : "Confirmed");
+          return compareValues(lbl(a), lbl(b), dir);
+        }
+        case "start_time":
+        default:
+          return compareValues(new Date(a.start_time).getTime(), new Date(b.start_time).getTime(), dir);
+      }
+    });
+  };
+
   const nowMs = Date.now();
-  const mine = state.reservations
-    .filter((r) => r.user_id === state.currentUser.id)
-    .sort((a, b) => new Date(a.start_time).getTime() - new Date(b.start_time).getTime());
-  const upcoming = mine.filter((r) => r.status === "confirmed" && new Date(r.end_time).getTime() >= nowMs);
-  const pastOrCancelled = mine.filter((r) => r.status === "cancelled" || new Date(r.end_time).getTime() < nowMs).reverse();
+  const mine = state.reservations.filter((r) => r.user_id === state.currentUser.id);
+  const upcoming = sortBookings(
+    mine.filter((r) => r.status === "confirmed" && new Date(r.end_time).getTime() >= nowMs),
+    state.sorts.myUpcoming
+  );
+  const pastOrCancelled = sortBookings(
+    mine.filter((r) => r.status === "cancelled" || new Date(r.end_time).getTime() < nowMs),
+    state.sorts.myPast
+  );
   const upcomingFees = roundMoney(upcoming.reduce((s, r) => s + Number(r.estimated_fee_hkd || 0), 0));
 
   const usage = computeWeeklyUsage({
@@ -1236,7 +1402,7 @@ function renderMyBookingsView() {
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Title</th><th>Resource</th><th>Date &amp; Time (HKT)</th><th>Duration</th><th>Est. Fee</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead><tr>${thSort("myUpcoming", "title", "Title")}${thSort("myUpcoming", "resource_name", "Resource")}${thSort("myUpcoming", "start_time", "Date & Time (HKT)")}${thSort("myUpcoming", "duration", "Duration", "desc")}${thSort("myUpcoming", "fee", "Est. Fee", "desc")}${thSort("myUpcoming", "status", "Status")}<th>Actions</th></tr></thead>
           <tbody>${renderRows(upcoming, true)}</tbody>
         </table>
       </div>
@@ -1246,13 +1412,17 @@ function renderMyBookingsView() {
       <div class="card-header"><h3>Past &amp; Cancelled (${pastOrCancelled.length})</h3></div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Title</th><th>Resource</th><th>Date &amp; Time (HKT)</th><th>Duration</th><th>Est. Fee</th><th>Status</th><th>Export</th></tr></thead>
+          <thead><tr>${thSort("myPast", "title", "Title")}${thSort("myPast", "resource_name", "Resource")}${thSort("myPast", "start_time", "Date & Time (HKT)", "desc")}${thSort("myPast", "duration", "Duration", "desc")}${thSort("myPast", "fee", "Est. Fee", "desc")}${thSort("myPast", "status", "Status")}<th>Export</th></tr></thead>
           <tbody>${renderRows(pastOrCancelled, false)}</tbody>
         </table>
       </div>
     </div>
   `;
 
+  bindSortHeaders(root, {
+    myUpcoming: renderMyBookingsView,
+    myPast: renderMyBookingsView,
+  });
   root.querySelector("#btn-myb-new").addEventListener("click", () => openBookingModal({}));
   root.querySelectorAll("[data-ics-id]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1320,8 +1490,42 @@ function renderReportsView() {
     byPI.set(pk, prevP);
   }
 
-  const resourceStats = [...byResource.values()].map((x) => ({ ...x, hours: roundHours(x.hours), fee: roundMoney(x.fee) })).sort((a, b) => b.fee - a.fee || b.hours - a.hours);
-  const piStats = [...byPI.values()].map((x) => ({ name: x.name, count: x.count, hours: roundHours(x.hours), fee: roundMoney(x.fee), userCount: x.users.size })).sort((a, b) => b.fee - a.fee || b.hours - a.hours);
+  const resSort = state.sorts.reportByResource || { key: "fee", dir: "desc" };
+  const resourceStats = [...byResource.values()]
+    .map((x) => ({ ...x, hours: roundHours(x.hours), fee: roundMoney(x.fee) }))
+    .sort((a, b) => compareValues(a[resSort.key], b[resSort.key], resSort.dir) || compareValues(a.name, b.name, "asc"));
+
+  const piSort = state.sorts.reportByPI || { key: "fee", dir: "desc" };
+  const piStats = [...byPI.values()]
+    .map((x) => ({ name: x.name, count: x.count, hours: roundHours(x.hours), fee: roundMoney(x.fee), userCount: x.users.size }))
+    .sort((a, b) => compareValues(a[piSort.key], b[piSort.key], piSort.dir) || compareValues(a.name, b.name, "asc"));
+
+  const logSort = state.sorts.reportLog || { key: "start_time", dir: "desc" };
+  const sortedLogRows = [...rows].sort((a, b) => {
+    switch (logSort.key) {
+      case "date":
+        return compareValues(formatHKTDateYMD(a.start_time), formatHKTDateYMD(b.start_time), logSort.dir) || compareValues(new Date(a.start_time).getTime(), new Date(b.start_time).getTime(), logSort.dir);
+      case "time":
+        return compareValues(formatTimeHHMM(a.start_time), formatTimeHHMM(b.start_time), logSort.dir);
+      case "resource_name":
+        return compareValues(a.resource_name, b.resource_name, logSort.dir);
+      case "user_name": {
+        const ua = a.booking_type === "maintenance" ? "Maintenance" : a.user_name;
+        const ub = b.booking_type === "maintenance" ? "Maintenance" : b.user_name;
+        return compareValues(ua, ub, logSort.dir);
+      }
+      case "billing_tier":
+        return compareValues(getBillingTierLabel(a.billing_tier), getBillingTierLabel(b.billing_tier), logSort.dir);
+      case "hours":
+        return compareValues(diffHours(a.start_time, a.end_time), diffHours(b.start_time, b.end_time), logSort.dir);
+      case "fee":
+        return compareValues(Number(a.estimated_fee_hkd || 0), Number(b.estimated_fee_hkd || 0), logSort.dir);
+      case "start_time":
+      default:
+        return compareValues(new Date(a.start_time).getTime(), new Date(b.start_time).getTime(), logSort.dir);
+    }
+  });
+
   const allPIs = [...new Set(state.reservations.map((r) => r.pi_or_group || "Unassigned"))].sort();
   const groups = getOrderedGroupsPresent(state.resources);
 
@@ -1395,7 +1599,7 @@ function renderReportsView() {
         <div class="card-header"><h3>By Equipment / Room</h3></div>
         <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th>Resource</th><th>Bookings</th><th>Hours</th><th>Est. Fee</th></tr></thead>
+            <thead><tr>${thSort("reportByResource", "name", "Resource")}${thSort("reportByResource", "count", "Bookings", "desc")}${thSort("reportByResource", "hours", "Hours", "desc")}${thSort("reportByResource", "fee", "Est. Fee", "desc")}</tr></thead>
             <tbody>
               ${
                 resourceStats.length === 0
@@ -1410,7 +1614,7 @@ function renderReportsView() {
         <div class="card-header"><h3>By PI / Research Group</h3></div>
         <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th>PI / Group</th><th>Users</th><th>Hours</th><th>Est. Fee</th></tr></thead>
+            <thead><tr>${thSort("reportByPI", "name", "PI / Group")}${thSort("reportByPI", "userCount", "Users", "desc")}${thSort("reportByPI", "hours", "Hours", "desc")}${thSort("reportByPI", "fee", "Est. Fee", "desc")}</tr></thead>
             <tbody>
               ${
                 piStats.length === 0
@@ -1424,15 +1628,15 @@ function renderReportsView() {
     </div>
 
     <div class="card">
-      <div class="card-header"><h3>Detailed Billing Log (${rows.length})</h3></div>
+      <div class="card-header"><h3>Detailed Billing Log (${sortedLogRows.length})</h3></div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Date</th><th>Time</th><th>Resource</th><th>User / PI</th><th>Tier</th><th>Hours</th><th>Est. Fee</th></tr></thead>
+          <thead><tr>${thSort("reportLog", "date", "Date", "desc")}${thSort("reportLog", "time", "Time")}${thSort("reportLog", "resource_name", "Resource")}${thSort("reportLog", "user_name", "User / PI")}${thSort("reportLog", "billing_tier", "Tier")}${thSort("reportLog", "hours", "Hours", "desc")}${thSort("reportLog", "fee", "Est. Fee", "desc")}</tr></thead>
           <tbody>
             ${
-              rows.length === 0
+              sortedLogRows.length === 0
                 ? `<tr><td colspan="7" class="text-soft" style="text-align:center; padding:22px;">No reservations match these filters.</td></tr>`
-                : rows
+                : sortedLogRows
                     .map(
                       (r) => `
                   <tr>
@@ -1454,6 +1658,11 @@ function renderReportsView() {
     </div>
   `;
 
+  bindSortHeaders(root, {
+    reportByResource: renderReportsView,
+    reportByPI: renderReportsView,
+    reportLog: renderReportsView,
+  });
   root.querySelectorAll("[data-rep-preset]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.reportPreset = btn.dataset.repPreset;
@@ -1556,10 +1765,36 @@ function renderAdminView() {
 }
 
 function buildAdminUsersHtml() {
+  const { key, dir } = state.sorts.adminUsers || { key: "status", dir: "asc" };
+  const statusRank = { pending: 0, approved: 1, suspended: 2 };
+  const roleRank = { admin: 0, user: 1 };
   const sorted = [...state.profiles].sort((a, b) => {
-    const order = { pending: 0, approved: 1, suspended: 2 };
-    if (order[a.approval_status] !== order[b.approval_status]) return order[a.approval_status] - order[b.approval_status];
-    return a.full_name.localeCompare(b.full_name);
+    let cmp = 0;
+    switch (key) {
+      case "full_name":
+        cmp = compareValues(a.full_name, b.full_name, dir);
+        break;
+      case "pi_or_group":
+        cmp = compareValues(a.pi_or_group || "", b.pi_or_group || "", dir);
+        break;
+      case "user_tier":
+        cmp = compareValues(getBillingTierLabel(a.user_tier), getBillingTierLabel(b.user_tier), dir);
+        break;
+      case "role":
+        cmp = compareValues(roleRank[a.role] ?? 9, roleRank[b.role] ?? 9, dir);
+        break;
+      case "certified": {
+        const ca = a.role === "admin" ? 999999 : getUserPermissionIds(a.id).length;
+        const cb = b.role === "admin" ? 999999 : getUserPermissionIds(b.id).length;
+        cmp = compareValues(ca, cb, dir);
+        break;
+      }
+      case "status":
+      default:
+        cmp = compareValues(statusRank[a.approval_status] ?? 9, statusRank[b.approval_status] ?? 9, dir);
+        break;
+    }
+    return cmp || compareValues(a.full_name, b.full_name, "asc");
   });
 
   return `
@@ -1567,13 +1802,13 @@ function buildAdminUsersHtml() {
       <div class="card-header">
         <div>
           <h3>User Approvals, Permissions &amp; Billing Tiers (${sorted.length})</h3>
-          <div class="text-soft" style="font-size:12px; margin-top:2px;">Add accounts directly, approve sign-ups, set charging tiers, or manage certified instruments.</div>
+          <div class="text-soft" style="font-size:12px; margin-top:2px;">Add accounts directly, approve sign-ups, set charging tiers, or click any column header to sort.</div>
         </div>
         <button id="btn-admin-add-user" class="btn btn-sm btn-primary" type="button">+ Add User</button>
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Name &amp; Email</th><th>PI / Group</th><th>Billing Tier</th><th>Status</th><th>Role</th><th>Certified</th><th>Actions</th></tr></thead>
+          <thead><tr>${thSort("adminUsers", "full_name", "Name & Email")}${thSort("adminUsers", "pi_or_group", "PI / Group")}${thSort("adminUsers", "user_tier", "Billing Tier")}${thSort("adminUsers", "status", "Status")}${thSort("adminUsers", "role", "Role")}${thSort("adminUsers", "certified", "Certified", "desc")}<th>Actions</th></tr></thead>
           <tbody>
             ${sorted
               .map((u) => {
@@ -1621,6 +1856,7 @@ function buildAdminUsersHtml() {
 }
 
 function bindAdminUsersEvents(root) {
+  bindSortHeaders(root, { adminUsers: renderAdminView });
   const addUserBtn = root.querySelector("#btn-admin-add-user");
   if (addUserBtn) {
     addUserBtn.addEventListener("click", openAddUserModal);
@@ -1681,44 +1917,96 @@ function bindAdminUsersEvents(root) {
 }
 
 function buildAdminResourcesHtml() {
+  const q = (state.adminResourceSearch || "").trim().toLowerCase();
+  const filtered = state.resources.filter((r) => {
+    if (!q) return true;
+    const hay = `${r.name} ${r.sub_group} ${r.location} ${r.building} ${r.contact_person}`.toLowerCase();
+    return hay.includes(q);
+  });
+  const { key, dir } = state.sorts.adminResources || { key: "sort_order", dir: "asc" };
+  const statusRank = (s) => (s === "available" ? 0 : 1);
+  const sorted = [...filtered].sort((a, b) => {
+    let cmp = 0;
+    switch (key) {
+      case "name":
+        cmp = compareValues(a.name, b.name, dir);
+        break;
+      case "category":
+        cmp =
+          compareValues(a.sub_group || "", b.sub_group || "", dir) ||
+          compareValues(a.location || "", b.location || "", dir);
+        break;
+      case "schedule":
+        cmp = compareValues(formatScheduleHours(a), formatScheduleHours(b), dir);
+        break;
+      case "rate":
+        cmp =
+          compareValues(Number(a.rate_icm_pi || 0), Number(b.rate_icm_pi || 0), dir) ||
+          compareValues(Number(a.rate_non_icm_pi || 0), Number(b.rate_non_icm_pi || 0), dir) ||
+          compareValues(Number(a.rate_external || 0), Number(b.rate_external || 0), dir);
+        break;
+      case "status":
+        cmp = compareValues(statusRank(a.status), statusRank(b.status), dir);
+        break;
+      case "sort_order":
+      default:
+        cmp =
+          compareValues(getCategoryOrderIndex(a.sub_group), getCategoryOrderIndex(b.sub_group), "asc") ||
+          compareValues(Number(a.sort_order ?? 999), Number(b.sort_order ?? 999), "asc");
+        break;
+    }
+    return cmp || compareValues(a.name, b.name, "asc");
+  });
+  const countLabel = q ? `${sorted.length} of ${state.resources.length}` : `${state.resources.length}`;
+
   return `
     <div class="card">
       <div class="card-header">
-        <h3>Manage Equipment &amp; Shared Rooms (${state.resources.length})</h3>
-        <button id="btn-admin-add-resource" class="btn btn-sm btn-primary" type="button">+ Add Equipment / Room</button>
+        <div>
+          <h3>Manage Equipment &amp; Shared Rooms (${countLabel})</h3>
+          <div class="text-soft" style="font-size:12px; margin-top:2px;">Click any column header to sort by item, category/room, schedule, rate, or status.</div>
+        </div>
+        <div class="flex-gap">
+          <input id="admin-res-search" type="text" placeholder="Search item, room, staff…" value="${esc(state.adminResourceSearch)}" style="width:210px;" aria-label="Search equipment and rooms" />
+          <button id="btn-admin-add-resource" class="btn btn-sm btn-primary" type="button">+ Add Equipment / Room</button>
+        </div>
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Item</th><th>Category / Room</th><th>Schedule</th><th>Rates (ICM / Non-ICM / Ext)</th><th>Status</th><th>Actions</th></tr></thead>
+          <thead><tr>${thSort("adminResources", "name", "Item")}${thSort("adminResources", "category", "Category / Room")}${thSort("adminResources", "schedule", "Schedule")}${thSort("adminResources", "rate", "Rates (ICM / Non-ICM / Ext)")}${thSort("adminResources", "status", "Status")}<th>Actions</th></tr></thead>
           <tbody>
-            ${state.resources
-              .map((r) => {
-                const img = safeImageUrl(r.image_url);
-                const authCount = state.resourcePermissions.filter((p) => p.resource_id === r.id).length;
-                return `
-                  <tr>
-                    <td>
-                      <div class="flex-gap" style="gap:8px; flex-wrap:nowrap;">
-                        ${img ? `<img class="table-thumb" src="${esc(img)}" alt="" />` : `<span class="color-dot" style="background:${sanitizeHexColor(r.color)};"></span>`}
-                        <strong>${esc(r.name)}</strong>
-                      </div>
-                    </td>
-                    <td>${esc(r.sub_group)}<div class="form-hint">${esc(r.location || "—")} · ${esc(r.contact_person || "")}</div></td>
-                    <td style="font-size:12px;">${esc(formatScheduleHours(r))}<div class="form-hint">${r.requires_permission ? `Certified (${authCount})` : "Open"}</div></td>
-                    <td style="font-size:12px;">${esc(formatFeeSummary(r))}</td>
-                    <td>${r.status === "available" ? '<span class="badge badge-green">Available</span>' : '<span class="badge badge-red">Out of Service</span>'}</td>
-                    <td>
-                      <div class="flex-gap">
-                        <button class="btn btn-xs btn-secondary" data-res-edit="${esc(r.id)}" type="button">Edit</button>
-                        <button class="btn btn-xs btn-secondary" data-res-users="${esc(r.id)}" type="button">Users</button>
-                        <button class="btn btn-xs btn-secondary" data-res-toggle="${esc(r.id)}" type="button">${r.status === "available" ? "Offline" : "Enable"}</button>
-                        <button class="btn btn-xs btn-danger-outline" data-res-delete="${esc(r.id)}" type="button">Delete</button>
-                      </div>
-                    </td>
-                  </tr>
-                `;
-              })
-              .join("")}
+            ${
+              sorted.length === 0
+                ? `<tr><td colspan="6" class="text-soft" style="text-align:center; padding:22px;">No equipment or rooms match "${esc(state.adminResourceSearch)}".</td></tr>`
+                : sorted
+                    .map((r) => {
+                      const img = safeImageUrl(r.image_url);
+                      const authCount = state.resourcePermissions.filter((p) => p.resource_id === r.id).length;
+                      return `
+                        <tr>
+                          <td>
+                            <div class="flex-gap" style="gap:8px; flex-wrap:nowrap;">
+                              ${img ? `<img class="table-thumb" src="${esc(img)}" alt="" />` : `<span class="color-dot" style="background:${sanitizeHexColor(r.color)};"></span>`}
+                              <strong>${esc(r.name)}</strong>
+                            </div>
+                          </td>
+                          <td>${esc(r.sub_group)}<div class="form-hint">${esc(r.location || "—")} · ${esc(r.contact_person || "")}</div></td>
+                          <td style="font-size:12px;">${esc(formatScheduleHours(r))}<div class="form-hint">${r.requires_permission ? `Certified (${authCount})` : "Open"}</div></td>
+                          <td style="font-size:12px;">${esc(formatFeeSummary(r))}</td>
+                          <td>${r.status === "available" ? '<span class="badge badge-green">Available</span>' : '<span class="badge badge-red">Out of Service</span>'}</td>
+                          <td>
+                            <div class="flex-gap">
+                              <button class="btn btn-xs btn-secondary" data-res-edit="${esc(r.id)}" type="button">Edit</button>
+                              <button class="btn btn-xs btn-secondary" data-res-users="${esc(r.id)}" type="button">Users</button>
+                              <button class="btn btn-xs btn-secondary" data-res-toggle="${esc(r.id)}" type="button">${r.status === "available" ? "Offline" : "Enable"}</button>
+                              <button class="btn btn-xs btn-danger-outline" data-res-delete="${esc(r.id)}" type="button">Delete</button>
+                            </div>
+                          </td>
+                        </tr>
+                      `;
+                    })
+                    .join("")
+            }
           </tbody>
         </table>
       </div>
@@ -1727,6 +2015,19 @@ function buildAdminResourcesHtml() {
 }
 
 function bindAdminResourcesEvents(root) {
+  bindSortHeaders(root, { adminResources: renderAdminView });
+  const searchInp = root.querySelector("#admin-res-search");
+  if (searchInp) {
+    searchInp.addEventListener("input", (e) => {
+      state.adminResourceSearch = e.target.value;
+      renderAdminView();
+      const restored = document.getElementById("admin-res-search");
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(restored.value.length, restored.value.length);
+      }
+    });
+  }
   root.querySelector("#btn-admin-add-resource").addEventListener("click", () => openResourceEditorModal(null));
   root.querySelectorAll("[data-res-edit]").forEach((btn) => {
     btn.addEventListener("click", () => {
