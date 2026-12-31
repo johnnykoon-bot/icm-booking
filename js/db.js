@@ -17,6 +17,64 @@ function generateUUID() {
   });
 }
 
+const ALLOWED_IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+const RESIZE_THRESHOLD_BYTES = 1200 * 1024;
+
+function extFromMime(mime) {
+  if (mime === "image/png") return "png";
+  if (mime === "image/webp") return "webp";
+  if (mime === "image/gif") return "gif";
+  return "jpg";
+}
+
+async function prepareImageForUpload(file) {
+  if (!file) throw new Error("No image file selected.");
+  const mime = String(file.type || "").toLowerCase();
+  if (!ALLOWED_IMAGE_TYPES.includes(mime)) {
+    throw new Error("Please select a JPEG, PNG, WebP, or GIF image.");
+  }
+
+  let blob = file;
+  let contentType = mime;
+
+  if (
+    file.size > RESIZE_THRESHOLD_BYTES &&
+    mime !== "image/gif" &&
+    typeof createImageBitmap === "function" &&
+    typeof document !== "undefined"
+  ) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const maxDim = 1400;
+      const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+      const targetW = Math.max(1, Math.round(bitmap.width * scale));
+      const targetH = Math.max(1, Math.round(bitmap.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(bitmap, 0, 0, targetW, targetH);
+      if (typeof bitmap.close === "function") bitmap.close();
+      const resized = await new Promise((resolve) =>
+        canvas.toBlob((b) => resolve(b), "image/jpeg", 0.85)
+      );
+      if (resized && resized.size > 0 && resized.size < file.size) {
+        blob = resized;
+        contentType = "image/jpeg";
+      }
+    } catch {
+      // Fallback to original file if canvas optimization is unavailable
+    }
+  }
+
+  if (blob.size > MAX_UPLOAD_BYTES) {
+    throw new Error("Image is larger than 5 MB even after compression. Please pick a smaller photo.");
+  }
+
+  return { blob, contentType, ext: extFromMime(contentType) };
+}
+
 function enrichReservations(reservations, profiles, resources) {
   const profileMap = new Map(profiles.map((p) => [p.id, p]));
   const resourceMap = new Map(resources.map((r) => [r.id, r]));
@@ -267,6 +325,16 @@ function createLocalDemoAdapter(config) {
       }
       saveState(state);
       return buildSnapshot(state);
+    },
+
+    async uploadResourcePhoto(file, _resourceHint = "item") {
+      const { blob } = await prepareImageForUpload(file);
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read image file."));
+        reader.readAsDataURL(blob);
+      });
     },
 
     async saveResource(payload) {
@@ -594,6 +662,32 @@ function createSupabaseAdapter(config) {
         if (insErr) throw insErr;
       }
       return loadAll();
+    },
+
+    async uploadResourcePhoto(file, resourceHint = "item") {
+      const { blob, contentType, ext } = await prepareImageForUpload(file);
+      const safeHint = String(resourceHint || "item")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 40) || "item";
+      const filePath = `resources/${safeHint}-${Date.now()}.${ext}`;
+      const supabase = await getClient();
+      const { error: uploadErr } = await supabase.storage
+        .from("resource-photos")
+        .upload(filePath, blob, {
+          contentType,
+          cacheControl: "3600",
+          upsert: true,
+        });
+      if (uploadErr) throw uploadErr;
+      const { data } = supabase.storage
+        .from("resource-photos")
+        .getPublicUrl(filePath);
+      if (!data?.publicUrl) {
+        throw new Error("Upload succeeded but could not retrieve public photo URL.");
+      }
+      return data.publicUrl;
     },
 
     async saveResource(payload) {

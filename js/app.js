@@ -2434,7 +2434,30 @@ function openResourceEditorModal(existing) {
           </select>
         </div>
         <div class="form-field"><label>Status</label><select id="re-status"><option value="available" ${r.status === "available" ? "selected" : ""}>Available</option><option value="out_of_service" ${r.status === "out_of_service" ? "selected" : ""}>Out of Service</option></select></div>
-        <div class="form-field"><label>Photo URL (relative or https://)</label><input id="re-img" type="text" value="${esc(r.image_url)}" /></div>
+        <div class="form-field full">
+          <label>Resource Photo</label>
+          <div class="photo-upload-box" id="re-photo-dropzone">
+            <div class="photo-upload-preview" id="re-photo-preview">
+              ${
+                safeImageUrl(r.image_url)
+                  ? `<img src="${esc(safeImageUrl(r.image_url))}" alt="${esc(r.name || "Preview")}" />`
+                  : `<span>No photo</span>`
+              }
+            </div>
+            <div class="photo-upload-controls">
+              <div class="flex-gap">
+                <button type="button" class="btn btn-sm btn-secondary" id="re-photo-pick-btn">📷 Upload Photo</button>
+                <button type="button" class="btn btn-xs btn-danger-outline ${safeImageUrl(r.image_url) ? "" : "hidden"}" id="re-photo-remove-btn">Remove Photo</button>
+              </div>
+              <input id="re-photo-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" />
+              <div class="photo-upload-status" id="re-photo-status">Drag &amp; drop a photo here, or click Upload Photo (JPEG/PNG/WebP/GIF, max 5 MB — large photos auto-resize).</div>
+            </div>
+          </div>
+          <details class="photo-url-details">
+            <summary>Advanced: edit photo link manually</summary>
+            <input id="re-img" type="text" value="${esc(r.image_url)}" placeholder="./images/resources/... or https://..." />
+          </details>
+        </div>
         <div class="form-field"><label>Color</label><input id="re-color" type="color" value="${sanitizeHexColor(r.color)}" style="height:36px; padding:2px;" /></div>
         <div class="form-field"><label>Min Duration (min)</label><input id="re-min" type="number" value="${r.min_duration_mins}" /></div>
         <div class="form-field"><label>Max Duration (min)</label><input id="re-max" type="number" value="${r.max_duration_mins}" /></div>
@@ -2459,8 +2482,90 @@ function openResourceEditorModal(existing) {
     `,
     footerHtml: `<button class="btn btn-secondary" id="re-cancel" type="button">Cancel</button><button class="btn btn-primary" id="re-save" type="button">Save</button>`,
     onOpen: (dialog) => {
+      const dropzone = dialog.querySelector("#re-photo-dropzone");
+      const previewEl = dialog.querySelector("#re-photo-preview");
+      const pickBtn = dialog.querySelector("#re-photo-pick-btn");
+      const removeBtn = dialog.querySelector("#re-photo-remove-btn");
+      const fileInput = dialog.querySelector("#re-photo-file");
+      const statusEl = dialog.querySelector("#re-photo-status");
+      const imgUrlInput = dialog.querySelector("#re-img");
+      const saveBtn = dialog.querySelector("#re-save");
+      let isUploadingPhoto = false;
+
+      const setPreview = (url) => {
+        const safe = safeImageUrl(url);
+        if (safe) {
+          previewEl.innerHTML = `<img src="${esc(safe)}" alt="Preview" />`;
+          removeBtn.classList.remove("hidden");
+        } else {
+          previewEl.innerHTML = `<span>No photo</span>`;
+          removeBtn.classList.add("hidden");
+        }
+      };
+
+      const handlePhotoFile = async (file) => {
+        if (!file || isUploadingPhoto) return;
+        isUploadingPhoto = true;
+        saveBtn.disabled = true;
+        pickBtn.disabled = true;
+        statusEl.className = "photo-upload-status";
+        statusEl.textContent = "Optimizing & uploading photo…";
+        try {
+          const hint = dialog.querySelector("#re-name").value.trim() || r.name || "item";
+          const uploadedUrl = await db.uploadResourcePhoto(file, hint);
+          imgUrlInput.value = uploadedUrl;
+          setPreview(uploadedUrl);
+          statusEl.className = "photo-upload-status ok";
+          statusEl.textContent = "Photo uploaded! Click Save to apply changes.";
+          toast("Photo uploaded! Remember to click Save.");
+        } catch (err) {
+          statusEl.className = "photo-upload-status error";
+          statusEl.textContent = err.message || "Could not upload photo.";
+          toast(err.message || "Could not upload photo.", "error");
+        } finally {
+          isUploadingPhoto = false;
+          saveBtn.disabled = false;
+          pickBtn.disabled = false;
+          fileInput.value = "";
+        }
+      };
+
+      pickBtn.addEventListener("click", () => fileInput.click());
+      fileInput.addEventListener("change", () => {
+        const file = fileInput.files?.[0];
+        if (file) handlePhotoFile(file);
+      });
+      removeBtn.addEventListener("click", () => {
+        imgUrlInput.value = "";
+        setPreview("");
+        statusEl.className = "photo-upload-status";
+        statusEl.textContent = "Photo removed. Click Save to apply changes.";
+      });
+      imgUrlInput.addEventListener("input", () => setPreview(imgUrlInput.value));
+
+      ["dragenter", "dragover"].forEach((evt) => {
+        dropzone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          dropzone.classList.add("dragover");
+        });
+      });
+      ["dragleave", "drop"].forEach((evt) => {
+        dropzone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          dropzone.classList.remove("dragover");
+        });
+      });
+      dropzone.addEventListener("drop", (e) => {
+        const file = e.dataTransfer?.files?.[0];
+        if (file) handlePhotoFile(file);
+      });
+
       dialog.querySelector("#re-cancel").addEventListener("click", closeModal);
-      dialog.querySelector("#re-save").addEventListener("click", async () => {
+      saveBtn.addEventListener("click", async () => {
+        if (isUploadingPhoto) {
+          toast("Please wait for the photo upload to finish.", "warning");
+          return;
+        }
         const name = dialog.querySelector("#re-name").value.trim();
         if (!name) { toast("Name is required.", "error"); return; }
         const sKey = dialog.querySelector("#re-sched").value;

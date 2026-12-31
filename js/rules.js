@@ -793,5 +793,6 @@ export function safeImageUrl(value) {
   const s = String(value || "").trim();
   if (!s) return "";
   if (s.startsWith("./") || s.startsWith("https://") || s.startsWith("http://")) return s;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(s)) return s;
   return "";
 }
