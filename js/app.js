@@ -2656,7 +2656,10 @@ function generateTempPassword(length = 10) {
 }
 
 function openAddUserModal() {
-  const restricted = state.resources.filter((r) => r.requires_permission);
+  const restricted = sortResourceList(
+    state.resources.filter((r) => r.requires_permission),
+    "default"
+  );
   const initialPass = generateTempPassword(10);
   openModal({
     title: "Add New User",
@@ -2705,7 +2708,7 @@ function openAddUserModal() {
         </div>
         <div class="form-field full">
           <details class="photo-url-details" style="margin-top:2px;">
-            <summary style="font-weight:600; color:var(--text);">Initial Certified Equipment (optional — ${restricted.length} trained items)</summary>
+            <summary style="font-weight:600; color:var(--text);">Initial Authorized Equipment &amp; Rooms (optional — ${restricted.length} permission-controlled items)</summary>
             <div class="check-list" style="max-height:240px; overflow-y:auto; margin-top:8px;">
               ${restricted.map((r) => `<label class="checkbox-row" style="justify-content:space-between; width:100%;"><span><span class="color-dot" style="display:inline-block; margin-right:6px; background:${sanitizeHexColor(r.color)};"></span><strong>${esc(r.name)}</strong></span><input type="checkbox" data-au-perm="${esc(r.id)}" /></label>`).join("")}
             </div>
@@ -2856,7 +2859,14 @@ function openEditUserModal(user) {
 
 function openUserPermissionsModal(user) {
   const currentPerms = getUserPermissionIds(user.id);
-  const restricted = state.resources.filter((r) => r.requires_permission);
+  const restricted = sortResourceList(
+    state.resources.filter((r) => r.requires_permission),
+    "default"
+  );
+  const openAvailable = sortResourceList(
+    state.resources.filter((r) => !r.requires_permission && r.status === "available"),
+    "default"
+  );
   openModal({
     title: `Permissions — ${user.full_name}`,
     wide: true,
@@ -2866,14 +2876,31 @@ function openUserPermissionsModal(user) {
         <input id="up-quota" type="number" step="0.5" min="0" value="${user.weekly_quota_hours_override ?? ""}" />
       </div>
       <div class="form-field">
-        <label>Certified Equipment &amp; Suites (${restricted.length})</label>
+        <div class="flex-gap" style="justify-content:space-between; align-items:center;">
+          <label style="margin:0;">Authorized Equipment, Rooms &amp; Services (${restricted.length})</label>
+          <div class="flex-gap">
+            <button type="button" class="btn btn-xs btn-secondary" id="up-select-all">Select All</button>
+            <button type="button" class="btn btn-xs btn-secondary" id="up-clear-all">Clear All</button>
+          </div>
+        </div>
         <div class="check-list" style="max-height:360px; overflow-y:auto;">
           ${restricted.map((r) => `<label class="checkbox-row" style="justify-content:space-between; width:100%;"><span><span class="color-dot" style="display:inline-block; margin-right:6px; background:${sanitizeHexColor(r.color)};"></span><strong>${esc(r.name)}</strong></span><input type="checkbox" data-perm-res="${esc(r.id)}" ${currentPerms.includes(r.id) ? "checked" : ""} /></label>`).join("")}
         </div>
+        ${
+          openAvailable.length > 0
+            ? `<div class="form-hint mt-12">Open to all approved users (no permission required): <strong>${esc(openAvailable.map((r) => r.name).join(", "))}</strong>. You can toggle permission control in <em>Equipment &amp; Rooms → Edit</em> or <em>Users</em>.</div>`
+            : ""
+        }
       </div>
     `,
     footerHtml: `<button class="btn btn-secondary" id="up-cancel" type="button">Cancel</button><button class="btn btn-primary" id="up-save" type="button">Save Permissions</button>`,
     onOpen: (dialog) => {
+      dialog.querySelector("#up-select-all").addEventListener("click", () => {
+        dialog.querySelectorAll("[data-perm-res]").forEach((el) => { el.checked = true; });
+      });
+      dialog.querySelector("#up-clear-all").addEventListener("click", () => {
+        dialog.querySelectorAll("[data-perm-res]").forEach((el) => { el.checked = false; });
+      });
       dialog.querySelector("#up-cancel").addEventListener("click", closeModal);
       dialog.querySelector("#up-save").addEventListener("click", async () => {
         const checked = [...dialog.querySelectorAll("[data-perm-res]:checked")].map((el) => el.dataset.permRes);
@@ -2895,6 +2922,10 @@ function openResourceUsersModal(resource) {
   openModal({
     title: `Authorized Users — ${resource.name}`,
     bodyHtml: `
+      <label class="checkbox-row mb-12" style="padding:10px 12px; background:var(--surface-alt); border:1px solid var(--border-light); border-radius:var(--radius-sm); width:100%;">
+        <input id="ru-require-perm" type="checkbox" ${resource.requires_permission ? "checked" : ""} />
+        <span><strong>Require permission to book</strong> <span class="form-hint">(unchecked = open to all approved users)</span></span>
+      </label>
       <div class="check-list">
         ${state.profiles.filter((p) => p.role !== "admin").map((p) => `<label class="checkbox-row" style="justify-content:space-between; width:100%;"><span><strong>${esc(p.full_name)}</strong> <span class="form-hint">${esc(p.pi_or_group || p.email)}</span></span><input type="checkbox" data-auth-user="${esc(p.id)}" ${currentUsers.includes(p.id) ? "checked" : ""} /></label>`).join("")}
       </div>
@@ -2903,8 +2934,12 @@ function openResourceUsersModal(resource) {
     onOpen: (dialog) => {
       dialog.querySelector("#ru-cancel").addEventListener("click", closeModal);
       dialog.querySelector("#ru-save").addEventListener("click", async () => {
+        const requirePerm = dialog.querySelector("#ru-require-perm").checked;
         const ids = [...dialog.querySelectorAll("[data-auth-user]:checked")].map((el) => el.dataset.authUser);
         try {
+          if (requirePerm !== Boolean(resource.requires_permission)) {
+            await db.saveResource({ id: resource.id, requires_permission: requirePerm });
+          }
           applySnapshot(await db.setResourceAuthorizedUsers(resource.id, ids, state.currentUser.id));
           closeModal();
           renderAll();
@@ -2995,7 +3030,7 @@ function openResourceEditorModal(existing) {
         <div class="form-field"><label>Non-ICM PI Rate (HK$)</label><input id="re-r2" type="number" step="1" value="${r.rate_non_icm_pi ?? 0}" /></div>
         <div class="form-field"><label>External Rate (HK$)</label><input id="re-r3" type="number" step="1" value="${r.rate_external ?? 0}" /></div>
         <div class="form-field" style="justify-content:center; gap:6px; padding-top:12px;">
-          <label class="checkbox-row"><input id="re-perm" type="checkbox" ${r.requires_permission ? "checked" : ""} /> Trained users only</label>
+          <label class="checkbox-row"><input id="re-perm" type="checkbox" ${r.requires_permission ? "checked" : ""} /> Require user permission (authorized users only)</label>
           <label class="checkbox-row"><input id="re-round" type="checkbox" ${r.round_up_hour ? "checked" : ""} /> Round up hourly billing</label>
           <label class="checkbox-row"><input id="re-conf" type="checkbox" ${r.is_conference_room ? "checked" : ""} /> Conference room form</label>
         </div>

@@ -504,16 +504,16 @@ export function validateBooking({
       const hasPerm = userPermissionResourceIds.includes(resource.id);
       addCheck(
         "permission",
-        "Instrument authorization",
+        "Resource authorization",
         hasPerm,
         hasPerm
-          ? "Certified user"
-          : `Training certification required to book ${resource.name}.`
+          ? "Authorized user"
+          : `Permission / authorization required to book ${resource.name}.`
       );
     } else {
       checks.push({
         id: "permission",
-        label: "Instrument authorization",
+        label: "Resource authorization",
         passed: true,
         detail: "Open access",
       });
