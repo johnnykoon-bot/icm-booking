@@ -1,6 +1,6 @@
 // ICM Resource & Equipment Scheduler — Main Application Controller (Photo-First Redesign)
-import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231d";
-import { createBookingDB } from "./db.js?v=20261231d";
+import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231e";
+import { createBookingDB } from "./db.js?v=20261231e";
 import {
   addDays,
   buildGoogleCalendarUrl,
@@ -32,7 +32,7 @@ import {
   sanitizeHexColor,
   timeStringToMinutes,
   validateBooking,
-} from "./rules.js?v=20261231d";
+} from "./rules.js?v=20261231e";
 
 const db = createBookingDB(APP_CONFIG);
 const todayYMD = () => formatHKTDateYMD(new Date().toISOString());
@@ -475,8 +475,10 @@ function renderShell() {
         <span><strong>${esc(state.currentUser.full_name)}</strong></span>
         <span class="badge ${badgeClass}">${esc(roleLabel)}</span>
       </div>
+      <button id="btn-change-password" class="btn btn-xs btn-ghost-light" type="button">Password</button>
       <button id="btn-sign-out" class="btn btn-xs btn-ghost-light" type="button">Sign Out</button>
     `;
+    document.getElementById("btn-change-password").addEventListener("click", () => openChangePasswordModal(false));
     document.getElementById("btn-sign-out").addEventListener("click", async () => {
       try {
         applySnapshot(await db.signOut());
@@ -670,11 +672,37 @@ function openResourceInfoModal(resource) {
   });
 }
 
+function renderSignInGateCard(root, title, description) {
+  root.innerHTML = `
+    <div class="card">
+      <div class="empty-state" style="padding:44px 20px;">
+        <div style="font-size:34px; margin-bottom:8px;">🔒</div>
+        <h3 style="margin:0 0 6px;">${esc(title)}</h3>
+        <p class="text-muted" style="max-width:460px; margin:0 auto 16px;">${esc(description)}</p>
+        <div class="flex-gap" style="justify-content:center;">
+          <button id="btn-gate-signin" class="btn btn-primary" type="button">Sign In</button>
+          <button id="btn-gate-register" class="btn btn-secondary" type="button">Register (CUHK Email)</button>
+        </div>
+      </div>
+    </div>
+  `;
+  root.querySelector("#btn-gate-signin").addEventListener("click", () => openAuthModal("login"));
+  root.querySelector("#btn-gate-register").addEventListener("click", () => openAuthModal("register"));
+}
+
 // ============================================================================
 // View 1: Schedule (Daily Matrix with Photos & Off-Hours + Weekly Resource)
 // ============================================================================
 function renderScheduleView() {
   const root = document.getElementById("view-schedule");
+  if (!state.currentUser && state.resources.length === 0) {
+    renderSignInGateCard(
+      root,
+      "Sign in to view ICM schedules & equipment",
+      "For privacy and security, live equipment schedules, room bookings, and staff contacts are restricted to signed-in ICM / CUHK users."
+    );
+    return;
+  }
   const monday = getMondayOfWeek(state.selectedDate);
   const weekDays = Array.from({ length: 7 }, (_, i) => addDays(formatDateYMD(monday), i));
   const today = todayYMD();
@@ -1150,6 +1178,14 @@ function buildWeeklyCalendarHtml(weekDays) {
 // ============================================================================
 function renderResourcesView() {
   const root = document.getElementById("view-resources");
+  if (!state.currentUser && state.resources.length === 0) {
+    renderSignInGateCard(
+      root,
+      "Sign in to browse ICM equipment & rooms",
+      "Sign in with your registered account to view photos, SOP guidelines, rates, and availability."
+    );
+    return;
+  }
   const filtered = sortResourceList(filterResourcesBySharedControls(), state.resourceSort);
   const permIds = getUserPermissionIds(state.currentUser?.id);
   const contacts = getUniqueContacts();
@@ -1488,6 +1524,14 @@ function getFilteredReportRows() {
 
 function renderReportsView() {
   const root = document.getElementById("view-reports");
+  if (!state.currentUser && state.resources.length === 0) {
+    renderSignInGateCard(
+      root,
+      "Sign in to view usage reports & billing",
+      "Sign in with your approved ICM / CUHK account to access usage summaries and CSV exports."
+    );
+    return;
+  }
   const rows = getFilteredReportRows();
   const totalHours = roundHours(rows.reduce((sum, r) => sum + diffHours(r.start_time, r.end_time), 0));
   const totalFee = roundMoney(rows.reduce((sum, r) => sum + Number(r.estimated_fee_hkd || 0), 0));
@@ -2664,13 +2708,18 @@ async function handleCancelReservation(id) {
 
 function openAuthModal(mode = "login") {
   const isReg = mode === "register";
+  const isReset = mode === "reset";
   openModal({
-    title: isReg ? "Register Account" : "Sign In",
+    title: isReg ? "Register Account" : isReset ? "Reset Password" : "Sign In",
     bodyHtml: `
-      <div class="segmented mb-12" style="width:100%; display:flex;">
-        <button type="button" id="auth-tab-login" class="${!isReg ? "active" : ""}" style="flex:1;">Sign In</button>
-        <button type="button" id="auth-tab-reg" class="${isReg ? "active" : ""}" style="flex:1;">Register</button>
-      </div>
+      ${
+        isReset
+          ? `<p class="text-muted" style="margin-top:0;">Enter your registered email address and we'll send you a password reset link.</p>`
+          : `<div class="segmented mb-12" style="width:100%; display:flex;">
+               <button type="button" id="auth-tab-login" class="${!isReg ? "active" : ""}" style="flex:1;">Sign In</button>
+               <button type="button" id="auth-tab-reg" class="${isReg ? "active" : ""}" style="flex:1;">Register</button>
+             </div>`
+      }
       <form id="auth-form" class="form-grid">
         <div class="form-field full"><label>Institutional Email</label><input id="af-email" type="email" required placeholder="name@cuhk.edu.hk" /></div>
         ${
@@ -2683,19 +2732,50 @@ function openAuthModal(mode = "login") {
         `
             : ""
         }
-        <div class="form-field full"><label>Password</label><input id="af-pass" type="password" ${state.isDemoMode ? "" : "required minlength='6'"} placeholder="${state.isDemoMode ? "Optional in demo mode" : "Minimum 6 characters"}" /></div>
+        ${
+          !isReset
+            ? `<div class="form-field full">
+                 <div class="flex-gap" style="justify-content:space-between;">
+                   <label style="margin:0;">Password</label>
+                   ${!isReg ? `<button type="button" id="auth-forgot-btn" class="btn btn-xs btn-secondary" style="border:0; background:transparent; color:var(--teal-700); padding:0; font-weight:600;">Forgot password?</button>` : ""}
+                 </div>
+                 <input id="af-pass" type="password" ${state.isDemoMode ? "" : "required minlength='6'"} placeholder="${state.isDemoMode ? "Optional in demo mode" : "Minimum 8 characters recommended"}" />
+               </div>`
+            : ""
+        }
       </form>
     `,
     footerHtml: `
+      ${isReset ? `<button class="btn btn-secondary" id="af-back-login" type="button" style="margin-right:auto;">← Back to Sign In</button>` : ""}
       <button class="btn btn-secondary" id="af-cancel" type="button">Cancel</button>
-      <button class="btn btn-primary" id="af-submit" type="button">${isReg ? "Create Account" : "Sign In"}</button>
+      <button class="btn btn-primary" id="af-submit" type="button">${isReg ? "Create Account" : isReset ? "Send Reset Link" : "Sign In"}</button>
     `,
     onOpen: (dialog) => {
-      dialog.querySelector("#auth-tab-login").addEventListener("click", () => openAuthModal("login"));
-      dialog.querySelector("#auth-tab-reg").addEventListener("click", () => openAuthModal("register"));
+      const loginTab = dialog.querySelector("#auth-tab-login");
+      const regTab = dialog.querySelector("#auth-tab-reg");
+      const forgotBtn = dialog.querySelector("#auth-forgot-btn");
+      const backBtn = dialog.querySelector("#af-back-login");
+      if (loginTab) loginTab.addEventListener("click", () => openAuthModal("login"));
+      if (regTab) regTab.addEventListener("click", () => openAuthModal("register"));
+      if (forgotBtn) forgotBtn.addEventListener("click", () => openAuthModal("reset"));
+      if (backBtn) backBtn.addEventListener("click", () => openAuthModal("login"));
       dialog.querySelector("#af-cancel").addEventListener("click", closeModal);
       dialog.querySelector("#af-submit").addEventListener("click", async () => {
         const email = dialog.querySelector("#af-email").value.trim();
+        if (!email) {
+          toast("Please enter your email address.", "error");
+          return;
+        }
+        if (isReset) {
+          try {
+            await db.sendPasswordReset(email);
+            closeModal();
+            toast("If an account exists for that email, a reset link has been sent. Check your inbox.");
+          } catch (err) {
+            toast(err.message || "Could not send password reset email.", "error");
+          }
+          return;
+        }
         const password = dialog.querySelector("#af-pass").value;
         try {
           if (isReg) {
@@ -2718,6 +2798,72 @@ function openAuthModal(mode = "login") {
             toast(`Welcome back, ${state.currentUser?.full_name || email}!`);
           }
         } catch (err) { toast(err.message || "Authentication failed.", "error"); }
+      });
+    },
+  });
+}
+
+function openChangePasswordModal(isRecovery = false) {
+  openModal({
+    title: isRecovery ? "Set Your New Password" : "Change Password",
+    bodyHtml: `
+      <p class="text-muted" style="margin-top:0;">
+        ${
+          isRecovery
+            ? "Choose a strong new password for your ICM Booking account."
+            : "Update your password to a personal, strong password (at least 8 characters with letters and numbers)."
+        }
+      </p>
+      <form class="form-grid">
+        <div class="form-field full">
+          <label>New Password</label>
+          <input id="cp-new" type="password" minlength="8" placeholder="At least 8 characters (letters + numbers)" required />
+        </div>
+        <div class="form-field full">
+          <label>Confirm New Password</label>
+          <input id="cp-confirm" type="password" minlength="8" placeholder="Re-enter your new password" required />
+        </div>
+      </form>
+    `,
+    footerHtml: `
+      <button class="btn btn-secondary" id="cp-cancel" type="button">Cancel</button>
+      <button class="btn btn-primary" id="cp-save" type="button">Update Password</button>
+    `,
+    onOpen: (dialog) => {
+      const saveBtn = dialog.querySelector("#cp-save");
+      dialog.querySelector("#cp-cancel").addEventListener("click", closeModal);
+      saveBtn.addEventListener("click", async () => {
+        const p1 = dialog.querySelector("#cp-new").value;
+        const p2 = dialog.querySelector("#cp-confirm").value;
+        if (p1.length < 8) {
+          toast("Password must be at least 8 characters.", "error");
+          return;
+        }
+        if (p1.toLowerCase() === "icm2026!") {
+          toast("Please choose a personal password instead of the shared starter password.", "error");
+          return;
+        }
+        if (!/[A-Za-z]/.test(p1) || !/[0-9]/.test(p1)) {
+          toast("Include both letters and numbers for a stronger password.", "error");
+          return;
+        }
+        if (p1 !== p2) {
+          toast("Passwords do not match.", "error");
+          return;
+        }
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Updating…";
+        try {
+          await db.changeOwnPassword(p1);
+          closeModal();
+          applySnapshot(await db.loadAll());
+          renderAll();
+          toast("Password updated successfully!");
+        } catch (err) {
+          toast(err.message || "Could not update password.", "error");
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Update Password";
+        }
       });
     },
   });
@@ -3390,6 +3536,9 @@ function bindStaticListeners() {
 
 async function boot() {
   bindStaticListeners();
+  db.onPasswordRecovery(() => {
+    openChangePasswordModal(true);
+  });
   try {
     applySnapshot(await db.init());
     renderAll();

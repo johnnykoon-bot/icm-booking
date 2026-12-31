@@ -231,6 +231,22 @@ function createLocalDemoAdapter(config) {
       return buildSnapshot(state);
     },
 
+    async changeOwnPassword(newPassword) {
+      if (String(newPassword || "").length < 8) {
+        throw new Error("Password must be at least 8 characters.");
+      }
+      return true;
+    },
+
+    async sendPasswordReset(email) {
+      if (!String(email || "").trim()) throw new Error("Email is required.");
+      return true;
+    },
+
+    onPasswordRecovery() {
+      // No-op in local demo mode
+    },
+
     async createReservation(payload) {
       const state = loadState();
       const nowIso = new Date().toISOString();
@@ -514,15 +530,35 @@ function createSupabaseAdapter(config) {
     let currentUser = null;
 
     if (session?.user) {
-      const [profilesRes, permsRes] = await Promise.all([
+      const [profilesRes, permsRes, dirRes] = await Promise.all([
         supabase.from("profiles").select("*").order("full_name", { ascending: true }),
         supabase.from("resource_permissions").select("*"),
+        supabase.from("user_directory").select("id, full_name, pi_or_group").order("full_name", { ascending: true }),
       ]);
       if (profilesRes.error) throw profilesRes.error;
       if (permsRes.error) throw permsRes.error;
-      profiles = profilesRes.data || [];
+      const rawProfiles = profilesRes.data || [];
       resourcePermissions = permsRes.data || [];
-      currentUser = profiles.find((p) => p.id === session.user.id) || null;
+      currentUser = rawProfiles.find((p) => p.id === session.user.id) || null;
+      if (currentUser?.role === "admin" && currentUser?.approval_status === "approved") {
+        profiles = rawProfiles;
+      } else {
+        const byId = new Map(rawProfiles.map((p) => [p.id, p]));
+        for (const d of dirRes.data || []) {
+          if (!byId.has(d.id)) {
+            byId.set(d.id, {
+              id: d.id,
+              full_name: d.full_name,
+              pi_or_group: d.pi_or_group,
+              email: "",
+              phone: "",
+            });
+          }
+        }
+        profiles = [...byId.values()].sort((a, b) =>
+          String(a.full_name || "").localeCompare(String(b.full_name || ""))
+        );
+      }
     }
 
     const resources = resourcesRes.data || [];
@@ -605,6 +641,34 @@ function createSupabaseAdapter(config) {
       const { error } = await supabase.auth.signOut();
       if (error) throw error;
       return loadAll();
+    },
+
+    async changeOwnPassword(newPassword) {
+      const supabase = await getClient();
+      const { error } = await supabase.auth.updateUser({
+        password: String(newPassword || ""),
+      });
+      if (error) throw error;
+      return true;
+    },
+
+    async sendPasswordReset(email) {
+      const supabase = await getClient();
+      const { error } = await supabase.auth.resetPasswordForEmail(
+        String(email || "").trim().toLowerCase(),
+        { redirectTo: window.location.origin + window.location.pathname }
+      );
+      if (error) throw error;
+      return true;
+    },
+
+    async onPasswordRecovery(callback) {
+      const supabase = await getClient();
+      supabase.auth.onAuthStateChange(async (event) => {
+        if (event === "PASSWORD_RECOVERY" && typeof callback === "function") {
+          callback();
+        }
+      });
     },
 
     async createReservation(payload, emailEnabled = false) {
