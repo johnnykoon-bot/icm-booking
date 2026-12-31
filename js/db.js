@@ -291,6 +291,67 @@ function createLocalDemoAdapter(config) {
       return buildSnapshot(state);
     },
 
+    async adminCreateUser({
+      email,
+      full_name,
+      pi_or_group = "",
+      department_or_role = "",
+      phone = "",
+      role = "user",
+      user_tier = "icm_pi",
+      resource_ids = [],
+      granted_by = null,
+    }) {
+      const state = loadState();
+      const norm = String(email || "").trim().toLowerCase();
+      if (!norm) throw new Error("Email is required.");
+      if (state.profiles.some((p) => p.email.toLowerCase() === norm)) {
+        throw new Error("An account with this email already exists.");
+      }
+      const userId = generateUUID();
+      const nowIso = new Date().toISOString();
+      state.profiles.push({
+        id: userId,
+        email: norm,
+        full_name: String(full_name || norm.split("@")[0]).trim(),
+        pi_or_group: String(pi_or_group || "").trim(),
+        department_or_role: String(department_or_role || "").trim(),
+        phone: String(phone || "").trim(),
+        role: role === "admin" ? "admin" : "user",
+        user_tier,
+        approval_status: "approved",
+        weekly_quota_hours_override: null,
+        created_at: nowIso,
+      });
+      for (const rid of resource_ids) {
+        state.resource_permissions.push({
+          id: generateUUID(),
+          resource_id: rid,
+          user_id: userId,
+          granted_by: granted_by || state.currentUserId || null,
+          granted_at: nowIso,
+        });
+      }
+      saveState(state);
+      return { user_id: userId, snapshot: buildSnapshot(state) };
+    },
+
+    async adminResetPassword(_userId, _newPassword) {
+      return buildSnapshot(loadState());
+    },
+
+    async adminDeleteUser(userId) {
+      const state = loadState();
+      if (userId === state.currentUserId) {
+        throw new Error("You cannot delete your own admin account.");
+      }
+      state.profiles = state.profiles.filter((p) => p.id !== userId);
+      state.resource_permissions = state.resource_permissions.filter((p) => p.user_id !== userId);
+      state.reservations = state.reservations.filter((r) => r.user_id !== userId);
+      saveState(state);
+      return buildSnapshot(state);
+    },
+
     async setUserPermissions(userId, resourceIds, grantedBy) {
       const state = loadState();
       state.resource_permissions = state.resource_permissions.filter((p) => p.user_id !== userId);
@@ -623,6 +684,69 @@ function createSupabaseAdapter(config) {
       if (notifyApproved && patch.approval_status === "approved") {
         notifyEmail(supabase, { action: "account_approved", user_id: id }, emailEnabled);
       }
+      return loadAll();
+    },
+
+    async adminCreateUser(payload) {
+      const supabase = await getClient();
+      const { data, error } = await supabase.functions.invoke("admin-manage-users", {
+        body: { action: "create_user", ...payload },
+      });
+      if (error) {
+        let msg = error.message || "Could not create user.";
+        try {
+          if (error.context && typeof error.context.json === "function") {
+            const parsed = await error.context.json();
+            if (parsed?.error) msg = parsed.error;
+          }
+        } catch {
+          // Keep fallback message
+        }
+        throw new Error(msg);
+      }
+      if (!data?.ok) throw new Error(data?.error || "Could not create user.");
+      return { user_id: data.user_id, snapshot: await loadAll() };
+    },
+
+    async adminResetPassword(userId, password) {
+      const supabase = await getClient();
+      const { data, error } = await supabase.functions.invoke("admin-manage-users", {
+        body: { action: "reset_password", user_id: userId, password },
+      });
+      if (error) {
+        let msg = error.message || "Could not reset password.";
+        try {
+          if (error.context && typeof error.context.json === "function") {
+            const parsed = await error.context.json();
+            if (parsed?.error) msg = parsed.error;
+          }
+        } catch {
+          // Keep fallback message
+        }
+        throw new Error(msg);
+      }
+      if (!data?.ok) throw new Error(data?.error || "Could not reset password.");
+      return loadAll();
+    },
+
+    async adminDeleteUser(userId) {
+      const supabase = await getClient();
+      const { data, error } = await supabase.functions.invoke("admin-manage-users", {
+        body: { action: "delete_user", user_id: userId },
+      });
+      if (error) {
+        let msg = error.message || "Could not delete user.";
+        try {
+          if (error.context && typeof error.context.json === "function") {
+            const parsed = await error.context.json();
+            if (parsed?.error) msg = parsed.error;
+          }
+        } catch {
+          // Keep fallback message
+        }
+        throw new Error(msg);
+      }
+      if (!data?.ok) throw new Error(data?.error || "Could not delete user.");
       return loadAll();
     },
 

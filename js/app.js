@@ -1565,8 +1565,11 @@ function buildAdminUsersHtml() {
   return `
     <div class="card">
       <div class="card-header">
-        <h3>User Approvals, Permissions &amp; Billing Tiers (${sorted.length})</h3>
-        <span class="text-soft" style="font-size:12px;">Assign each user's charging tier (ICM Staff HK$0, ICM PI, Non-ICM PI, External) and certified instruments.</span>
+        <div>
+          <h3>User Approvals, Permissions &amp; Billing Tiers (${sorted.length})</h3>
+          <div class="text-soft" style="font-size:12px; margin-top:2px;">Add accounts directly, approve sign-ups, set charging tiers, or manage certified instruments.</div>
+        </div>
+        <button id="btn-admin-add-user" class="btn btn-sm btn-primary" type="button">+ Add User</button>
       </div>
       <div class="table-wrap">
         <table class="data-table">
@@ -1596,6 +1599,7 @@ function buildAdminUsersHtml() {
                     <td>
                       <div class="flex-gap">
                         ${u.approval_status !== "approved" ? `<button class="btn btn-xs btn-primary" data-user-approve="${esc(u.id)}" type="button">Approve</button>` : ""}
+                        <button class="btn btn-xs btn-secondary" data-user-edit="${esc(u.id)}" type="button">Edit</button>
                         <button class="btn btn-xs btn-secondary" data-user-perms="${esc(u.id)}" type="button">Permissions</button>
                         ${
                           u.id !== state.currentUser.id
@@ -1617,6 +1621,16 @@ function buildAdminUsersHtml() {
 }
 
 function bindAdminUsersEvents(root) {
+  const addUserBtn = root.querySelector("#btn-admin-add-user");
+  if (addUserBtn) {
+    addUserBtn.addEventListener("click", openAddUserModal);
+  }
+  root.querySelectorAll("[data-user-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = state.profiles.find((p) => p.id === btn.dataset.userEdit);
+      if (target) openEditUserModal(target);
+    });
+  });
   root.querySelectorAll("[data-user-tier]").forEach((sel) => {
     sel.addEventListener("change", async () => {
       try {
@@ -2326,6 +2340,214 @@ function openAuthModal(mode = "login") {
             toast(`Welcome back, ${state.currentUser?.full_name || email}!`);
           }
         } catch (err) { toast(err.message || "Authentication failed.", "error"); }
+      });
+    },
+  });
+}
+
+function generateTempPassword(length = 10) {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+function openAddUserModal() {
+  const restricted = state.resources.filter((r) => r.requires_permission);
+  const initialPass = generateTempPassword(10);
+  openModal({
+    title: "Add New User",
+    wide: true,
+    bodyHtml: `
+      <form class="form-grid">
+        <div class="form-field">
+          <label>Full Name *</label>
+          <input id="au-name" type="text" required placeholder="e.g., Dr. Chan Tai Man" />
+        </div>
+        <div class="form-field">
+          <label>Email Address *</label>
+          <input id="au-email" type="email" required placeholder="name@cuhk.edu.hk" />
+        </div>
+        <div class="form-field full">
+          <label>Temporary Password * (min 6 chars — share with the user)</label>
+          <div class="flex-gap" style="flex-wrap:nowrap;">
+            <input id="au-pass" type="text" value="${esc(initialPass)}" style="flex:1; font-family:monospace;" minlength="6" required />
+            <button type="button" class="btn btn-sm btn-secondary" id="au-gen-pass">Generate</button>
+          </div>
+        </div>
+        <div class="form-field">
+          <label>PI / Research Group</label>
+          <input id="au-pi" type="text" placeholder="e.g., Prof. Lin Lab / ICM" />
+        </div>
+        <div class="form-field">
+          <label>Position / Role Title</label>
+          <input id="au-dept" type="text" placeholder="e.g., PhD Student / Scientific Officer" />
+        </div>
+        <div class="form-field">
+          <label>Phone (optional)</label>
+          <input id="au-phone" type="text" placeholder="3943-xxxx" />
+        </div>
+        <div class="form-field">
+          <label>Billing Tier</label>
+          <select id="au-tier">
+            ${USER_TIERS.map((t) => `<option value="${t.key}" ${t.key === "icm_pi" ? "selected" : ""}>${esc(t.label)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="form-field full">
+          <label>Account Role</label>
+          <select id="au-role">
+            <option value="user" selected>User (standard researcher)</option>
+            <option value="admin">Admin (full console access)</option>
+          </select>
+        </div>
+        <div class="form-field full">
+          <details class="photo-url-details" style="margin-top:2px;">
+            <summary style="font-weight:600; color:var(--text);">Initial Certified Equipment (optional — ${restricted.length} trained items)</summary>
+            <div class="check-list" style="max-height:240px; overflow-y:auto; margin-top:8px;">
+              ${restricted.map((r) => `<label class="checkbox-row" style="justify-content:space-between; width:100%;"><span><span class="color-dot" style="display:inline-block; margin-right:6px; background:${sanitizeHexColor(r.color)};"></span><strong>${esc(r.name)}</strong></span><input type="checkbox" data-au-perm="${esc(r.id)}" /></label>`).join("")}
+            </div>
+          </details>
+        </div>
+      </form>
+      <div class="form-hint mt-12">The account is created <strong>already confirmed &amp; approved</strong> so your colleague can sign in right away (you stay logged in as Admin).</div>
+    `,
+    footerHtml: `<button class="btn btn-secondary" id="au-cancel" type="button">Cancel</button><button class="btn btn-primary" id="au-submit" type="button">Create User</button>`,
+    onOpen: (dialog) => {
+      const passInput = dialog.querySelector("#au-pass");
+      const submitBtn = dialog.querySelector("#au-submit");
+      dialog.querySelector("#au-gen-pass").addEventListener("click", () => {
+        passInput.value = generateTempPassword(10);
+      });
+      dialog.querySelector("#au-cancel").addEventListener("click", closeModal);
+      submitBtn.addEventListener("click", async () => {
+        const full_name = dialog.querySelector("#au-name").value.trim();
+        const email = dialog.querySelector("#au-email").value.trim().toLowerCase();
+        const password = passInput.value;
+        if (!full_name || !email) {
+          toast("Full name and email are required.", "error");
+          return;
+        }
+        if (password.length < 6) {
+          toast("Password must be at least 6 characters.", "error");
+          return;
+        }
+        const resource_ids = [...dialog.querySelectorAll("[data-au-perm]:checked")].map((el) => el.dataset.auPerm);
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Creating user…";
+        try {
+          const { snapshot } = await db.adminCreateUser({
+            full_name,
+            email,
+            password,
+            pi_or_group: dialog.querySelector("#au-pi").value.trim(),
+            department_or_role: dialog.querySelector("#au-dept").value.trim(),
+            phone: dialog.querySelector("#au-phone").value.trim(),
+            user_tier: dialog.querySelector("#au-tier").value,
+            role: dialog.querySelector("#au-role").value,
+            resource_ids,
+          });
+          applySnapshot(snapshot);
+          renderAll();
+          const portalUrl = window.location.origin + window.location.pathname;
+          const shareText = `ICM Resource & Equipment Scheduler\nURL: ${portalUrl}\nEmail: ${email}\nTemporary Password: ${password}`;
+          openModal({
+            title: "User Account Created",
+            bodyHtml: `
+              <p style="margin-top:0;"><strong>${esc(full_name)}</strong> has been added and can sign in immediately.</p>
+              <div class="code-block">${esc(shareText)}</div>
+              <div class="form-hint mt-12">Send these login details to your colleague so they can sign in right away.</div>
+            `,
+            footerHtml: `<button class="btn btn-secondary" id="auc-copy" type="button">Copy Login Details</button><button class="btn btn-primary" id="auc-done" type="button">Done</button>`,
+            onOpen: (dlg) => {
+              dlg.querySelector("#auc-done").addEventListener("click", closeModal);
+              dlg.querySelector("#auc-copy").addEventListener("click", async () => {
+                try {
+                  await navigator.clipboard.writeText(shareText);
+                  toast("Login details copied!");
+                } catch {
+                  toast("Select and copy the box above.", "warning");
+                }
+              });
+            },
+          });
+        } catch (err) {
+          toast(err.message || "Could not create user.", "error");
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Create User";
+        }
+      });
+    },
+  });
+}
+
+function openEditUserModal(user) {
+  const isSelf = user.id === state.currentUser?.id;
+  openModal({
+    title: `Edit User — ${user.full_name}`,
+    bodyHtml: `
+      <form class="form-grid">
+        <div class="form-field full"><label>Email (read-only)</label><input type="email" value="${esc(user.email)}" disabled /></div>
+        <div class="form-field"><label>Full Name</label><input id="eu-name" type="text" value="${esc(user.full_name)}" required /></div>
+        <div class="form-field"><label>PI / Research Group</label><input id="eu-pi" type="text" value="${esc(user.pi_or_group || "")}" /></div>
+        <div class="form-field"><label>Position / Role Title</label><input id="eu-dept" type="text" value="${esc(user.department_or_role || "")}" /></div>
+        <div class="form-field"><label>Phone</label><input id="eu-phone" type="text" value="${esc(user.phone || "")}" /></div>
+        <div class="form-field full">
+          <label>Billing Tier</label>
+          <select id="eu-tier">
+            ${USER_TIERS.map((t) => `<option value="${t.key}" ${(user.user_tier || "icm_pi") === t.key ? "selected" : ""}>${esc(t.label)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="form-field full">
+          <label>Reset Password (optional — leave blank to keep current password)</label>
+          <input id="eu-new-pass" type="text" placeholder="Enter new password (min 6 chars)" style="font-family:monospace;" />
+        </div>
+      </form>
+    `,
+    footerHtml: `
+      ${!isSelf ? `<button class="btn btn-danger-outline" id="eu-delete" type="button" style="margin-right:auto;">Delete User</button>` : ""}
+      <button class="btn btn-secondary" id="eu-cancel" type="button">Cancel</button>
+      <button class="btn btn-primary" id="eu-save" type="button">Save Changes</button>
+    `,
+    onOpen: (dialog) => {
+      dialog.querySelector("#eu-cancel").addEventListener("click", closeModal);
+      const delBtn = dialog.querySelector("#eu-delete");
+      if (delBtn) {
+        delBtn.addEventListener("click", async () => {
+          if (!confirm(`Permanently delete ${user.full_name} (${user.email}) and their reservations?`)) return;
+          try {
+            applySnapshot(await db.adminDeleteUser(user.id));
+            closeModal();
+            renderAll();
+            toast("User deleted.");
+          } catch (err) { toast(err.message, "error"); }
+        });
+      }
+      dialog.querySelector("#eu-save").addEventListener("click", async () => {
+        const full_name = dialog.querySelector("#eu-name").value.trim();
+        if (!full_name) { toast("Full name is required.", "error"); return; }
+        const newPass = dialog.querySelector("#eu-new-pass").value;
+        if (newPass && newPass.length < 6) {
+          toast("New password must be at least 6 characters.", "error");
+          return;
+        }
+        try {
+          let snap = await db.updateProfile(user.id, {
+            full_name,
+            pi_or_group: dialog.querySelector("#eu-pi").value.trim(),
+            department_or_role: dialog.querySelector("#eu-dept").value.trim(),
+            phone: dialog.querySelector("#eu-phone").value.trim(),
+            user_tier: dialog.querySelector("#eu-tier").value,
+          });
+          if (newPass) {
+            snap = await db.adminResetPassword(user.id, newPass);
+          }
+          applySnapshot(snap);
+          closeModal();
+          renderAll();
+          toast(newPass ? "User profile & password updated." : "User profile updated.");
+        } catch (err) { toast(err.message, "error"); }
       });
     },
   });
