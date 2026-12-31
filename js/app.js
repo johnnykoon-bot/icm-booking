@@ -19,6 +19,7 @@ import {
   generateICS,
   getBillingTierLabel,
   getBillingUnitShort,
+  getEffectiveBillingUnit,
   getMondayOfWeek,
   getUnitLabelPlural,
   isResourceOpenOnDay,
@@ -579,9 +580,10 @@ function openResourceInfoModal(resource) {
           ? '<span class="badge badge-green">✓ Authorized</span>'
           : '<span class="badge badge-amber">🔒 Training Required</span>';
 
-  const unitShort = getBillingUnitShort(resource.billing_unit);
+  const effUnit = getEffectiveBillingUnit(resource);
+  const unitShort = getBillingUnitShort(effUnit);
   const rateHtml =
-    resource.billing_unit === "free" ||
+    effUnit === "free" ||
     (Number(resource.rate_icm_pi || 0) === 0 &&
       Number(resource.rate_non_icm_pi || 0) === 0 &&
       Number(resource.rate_external || 0) === 0)
@@ -1172,9 +1174,10 @@ function renderResourcesView() {
                   else authBadge = '<span class="badge badge-amber">🔒 Trained Only</span>';
                 }
 
-                const unitShort = getBillingUnitShort(r.billing_unit);
+                const effUnit = getEffectiveBillingUnit(r);
+                const unitShort = getBillingUnitShort(effUnit);
                 const isFree =
-                  r.billing_unit === "free" ||
+                  effUnit === "free" ||
                   (Number(r.rate_icm_pi || 0) === 0 &&
                     Number(r.rate_non_icm_pi || 0) === 0 &&
                     Number(r.rate_external || 0) === 0);
@@ -3118,6 +3121,23 @@ function openResourceEditorModal(existing) {
         if (file) handlePhotoFile(file);
       });
 
+      const bunitSel = dialog.querySelector("#re-bunit");
+      const rateInputs = [dialog.querySelector("#re-r1"), dialog.querySelector("#re-r2"), dialog.querySelector("#re-r3")];
+      bunitSel.addEventListener("change", () => {
+        if (bunitSel.value === "free") {
+          rateInputs.forEach((inp) => { inp.value = "0"; });
+        }
+      });
+      rateInputs.forEach((inp) => {
+        const autoSwitchUnit = () => {
+          if (bunitSel.value === "free" && rateInputs.some((x) => Number(x.value || 0) > 0)) {
+            bunitSel.value = "per hour";
+          }
+        };
+        inp.addEventListener("input", autoSwitchUnit);
+        inp.addEventListener("change", autoSwitchUnit);
+      });
+
       dialog.querySelector("#re-cancel").addEventListener("click", closeModal);
       saveBtn.addEventListener("click", async () => {
         if (isUploadingPhoto) {
@@ -3131,6 +3151,13 @@ function openResourceEditorModal(existing) {
         const rawDQ = dialog.querySelector("#re-dquota").value.trim();
         const rawDC = dialog.querySelector("#re-dcount").value.trim();
         const isConf = dialog.querySelector("#re-conf").checked;
+        const r1 = Number(dialog.querySelector("#re-r1").value) || 0;
+        const r2 = Number(dialog.querySelector("#re-r2").value) || 0;
+        const r3 = Number(dialog.querySelector("#re-r3").value) || 0;
+        let billingUnit = bunitSel.value;
+        if (billingUnit === "free" && (r1 > 0 || r2 > 0 || r3 > 0)) {
+          billingUnit = "per hour";
+        }
         const payload = {
           ...(existing ? { id: existing.id } : {}),
           name,
@@ -3149,11 +3176,11 @@ function openResourceEditorModal(existing) {
           available_days: sched.days,
           open_time: sched.open,
           close_time: sched.close,
-          billing_unit: dialog.querySelector("#re-bunit").value,
+          billing_unit: billingUnit,
           min_units: Number(dialog.querySelector("#re-minu").value) || 1,
-          rate_icm_pi: Number(dialog.querySelector("#re-r1").value) || 0,
-          rate_non_icm_pi: Number(dialog.querySelector("#re-r2").value) || 0,
-          rate_external: Number(dialog.querySelector("#re-r3").value) || 0,
+          rate_icm_pi: r1,
+          rate_non_icm_pi: r2,
+          rate_external: r3,
           requires_permission: dialog.querySelector("#re-perm").checked,
           round_up_hour: dialog.querySelector("#re-round").checked,
           is_conference_room: isConf,

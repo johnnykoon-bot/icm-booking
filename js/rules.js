@@ -216,9 +216,19 @@ export function getUnitLabelPlural(unit) {
   return map[unit] || "Units";
 }
 
+export function getEffectiveBillingUnit(resource) {
+  const unit = resource?.billing_unit || "per hour";
+  const hasNonZeroRate =
+    Number(resource?.rate_icm_pi || 0) > 0 ||
+    Number(resource?.rate_non_icm_pi || 0) > 0 ||
+    Number(resource?.rate_external || 0) > 0;
+  if (unit === "free" && hasNonZeroRate) return "per hour";
+  return unit;
+}
+
 export function formatFeeSummary(resource) {
   if (!resource) return "—";
-  const unit = resource.billing_unit || "per hour";
+  const unit = getEffectiveBillingUnit(resource);
   const r1 = Number(resource.rate_icm_pi || 0);
   const r2 = Number(resource.rate_non_icm_pi || 0);
   const r3 = Number(resource.rate_external || 0);
@@ -240,7 +250,7 @@ export function calculateEstimatedFee({
   unitsCount = 1,
 }) {
   if (!resource) return { amount: 0, rate: 0, billableUnits: 0, unitLabel: "hr", explanation: "No resource selected" };
-  const unit = resource.billing_unit || "per hour";
+  const unit = getEffectiveBillingUnit(resource);
   const rate = getRateForTier(resource, billingTier);
   if (unit === "free" || billingTier === "icm_staff" || rate === 0) {
     return {
