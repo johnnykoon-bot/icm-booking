@@ -1,6 +1,6 @@
 // ICM Resource & Equipment Scheduler — Main Application Controller (Photo-First Redesign)
-import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231i";
-import { createBookingDB } from "./db.js?v=20261231i";
+import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231j";
+import { createBookingDB } from "./db.js?v=20261231j";
 import {
   addDays,
   buildGoogleCalendarUrl,
@@ -32,7 +32,7 @@ import {
   sanitizeHexColor,
   timeStringToMinutes,
   validateBooking,
-} from "./rules.js?v=20261231i";
+} from "./rules.js?v=20261231j";
 
 const db = createBookingDB(APP_CONFIG);
 const todayYMD = () => formatHKTDateYMD(new Date().toISOString());
@@ -2738,6 +2738,11 @@ function openAuthModal(mode = "login") {
   const isLocalHost =
     window.location.hostname === "127.0.0.1" || window.location.hostname === "localhost";
   const useTurnstile = !state.isDemoMode && Boolean(siteKey) && !isLocalHost;
+  const allowedDomains =
+    Array.isArray(state.systemSettings?.allowed_email_domains) && state.systemSettings.allowed_email_domains.length
+      ? state.systemSettings.allowed_email_domains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+      : ["cuhk.edu.hk", "link.cuhk.edu.hk"];
+  const allowedDomainsText = allowedDomains.map((d) => `@${d}`).join(" or ");
 
   openModal({
     title: isReg ? "Register Account" : isReset ? "Reset Password" : "Sign In",
@@ -2751,7 +2756,15 @@ function openAuthModal(mode = "login") {
              </div>`
       }
       <form id="auth-form" class="form-grid">
-        <div class="form-field full"><label>Institutional Email${isReg ? " *" : ""}</label><input id="af-email" type="email" required placeholder="name@cuhk.edu.hk" /></div>
+        <div class="form-field full">
+          <label>Institutional Email${isReg ? " *" : ""}</label>
+          <input id="af-email" type="email" required placeholder="${isReg ? "name@cuhk.edu.hk or sid@link.cuhk.edu.hk" : "name@cuhk.edu.hk"}" />
+          ${
+            isReg
+              ? `<span class="form-hint" style="color:var(--teal-700); font-weight:500;">CUHK email only (${escapeHtml(allowedDomainsText)}). External / non-CUHK users: please contact ICM Admin to create an account.</span>`
+              : ""
+          }
+        </div>
         ${
           isReg
             ? `
@@ -2896,6 +2909,12 @@ function openAuthModal(mode = "login") {
         const password = dialog.querySelector("#af-pass").value;
         try {
           if (isReg) {
+            const emailDomain = email.includes("@") ? email.split("@").pop().toLowerCase() : "";
+            if (!state.isDemoMode && allowedDomains.length && !allowedDomains.includes(emailDomain)) {
+              toast(`Self-registration requires a CUHK email (${allowedDomainsText}). External users: please contact ICM Admin.`, "error");
+              dialog.querySelector("#af-email").focus();
+              return;
+            }
             const full_name = dialog.querySelector("#af-name").value.trim();
             const pi_or_group = dialog.querySelector("#af-pi").value.trim();
             const department_or_role = dialog.querySelector("#af-dept").value.trim();
