@@ -514,6 +514,7 @@ body {
 
 input[type="text"],
 input[type="email"],
+input[type="tel"],
 input[type="password"],
 input[type="number"],
 input[type="date"],
@@ -1875,6 +1876,7 @@ table.data-table tbody tr:hover {
 
   input[type="text"],
   input[type="email"],
+  input[type="tel"],
   input[type="password"],
   input[type="number"],
   input[type="date"],

@@ -1,6 +1,6 @@
 // ICM Resource & Equipment Scheduler — Main Application Controller (Photo-First Redesign)
-import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231e";
-import { createBookingDB } from "./db.js?v=20261231e";
+import { APP_CONFIG, BILLING_UNITS, RESOURCE_CATEGORIES, USER_TIERS } from "./config.js?v=20261231f";
+import { createBookingDB } from "./db.js?v=20261231f";
 import {
   addDays,
   buildGoogleCalendarUrl,
@@ -32,7 +32,7 @@ import {
   sanitizeHexColor,
   timeStringToMinutes,
   validateBooking,
-} from "./rules.js?v=20261231e";
+} from "./rules.js?v=20261231f";
 
 const db = createBookingDB(APP_CONFIG);
 const todayYMD = () => formatHKTDateYMD(new Date().toISOString());
@@ -1888,7 +1888,7 @@ function buildAdminUsersHtml() {
                       : '<span class="badge badge-red">Suspended</span>';
                 return `
                   <tr>
-                    <td><strong>${esc(u.full_name)}</strong><div class="form-hint">${esc(u.email)}</div></td>
+                    <td><strong>${esc(u.full_name)}</strong><div class="form-hint">${esc(u.email)}${u.phone ? ` · ☎ ${esc(u.phone)}` : ""}</div></td>
                     <td>${esc(u.pi_or_group || "—")}<div class="form-hint">${esc(u.department_or_role || "")}</div></td>
                     <td>
                       <select class="input-sm" data-user-tier="${esc(u.id)}">
@@ -2721,14 +2721,14 @@ function openAuthModal(mode = "login") {
              </div>`
       }
       <form id="auth-form" class="form-grid">
-        <div class="form-field full"><label>Institutional Email</label><input id="af-email" type="email" required placeholder="name@cuhk.edu.hk" /></div>
+        <div class="form-field full"><label>Institutional Email${isReg ? " *" : ""}</label><input id="af-email" type="email" required placeholder="name@cuhk.edu.hk" /></div>
         ${
           isReg
             ? `
-          <div class="form-field"><label>Full Name</label><input id="af-name" type="text" required placeholder="Dr. / Mr. / Ms." /></div>
-          <div class="form-field"><label>PI / Research Group</label><input id="af-pi" type="text" required placeholder="e.g., Prof. Lin Lab" /></div>
+          <div class="form-field"><label>Full Name *</label><input id="af-name" type="text" required placeholder="Dr. / Mr. / Ms." /></div>
+          <div class="form-field"><label>PI / Research Group *</label><input id="af-pi" type="text" required placeholder="e.g., Prof. Lin Lab" /></div>
           <div class="form-field"><label>Position / Role</label><input id="af-dept" type="text" placeholder="e.g., PhD Student / Postdoc" /></div>
-          <div class="form-field"><label>Phone (optional)</label><input id="af-phone" type="text" placeholder="3943-xxxx" /></div>
+          <div class="form-field"><label>Phone Number (Office: 3943xxxx or Mobile) *</label><input id="af-phone" type="tel" required placeholder="e.g., 3943-1234 or 9123-4567" /></div>
         `
             : ""
         }
@@ -2779,13 +2779,38 @@ function openAuthModal(mode = "login") {
         const password = dialog.querySelector("#af-pass").value;
         try {
           if (isReg) {
+            const full_name = dialog.querySelector("#af-name").value.trim();
+            const pi_or_group = dialog.querySelector("#af-pi").value.trim();
+            const department_or_role = dialog.querySelector("#af-dept").value.trim();
+            const phone = dialog.querySelector("#af-phone").value.trim();
+            const phoneDigits = phone.replace(/\D/g, "");
+            if (!full_name) {
+              toast("Full Name is required.", "error");
+              dialog.querySelector("#af-name").focus();
+              return;
+            }
+            if (!pi_or_group) {
+              toast("PI / Research Group is required.", "error");
+              dialog.querySelector("#af-pi").focus();
+              return;
+            }
+            if (phoneDigits.length < 8) {
+              toast("Please enter a valid phone number (office 3943xxxx or mobile, at least 8 digits).", "error");
+              dialog.querySelector("#af-phone").focus();
+              return;
+            }
+            if (!state.isDemoMode && password.length < 8) {
+              toast("Password must be at least 8 characters.", "error");
+              dialog.querySelector("#af-pass").focus();
+              return;
+            }
             const { snapshot, needsEmailConfirm } = await db.signUp({
               email,
               password,
-              full_name: dialog.querySelector("#af-name").value.trim(),
-              pi_or_group: dialog.querySelector("#af-pi").value.trim(),
-              department_or_role: dialog.querySelector("#af-dept").value.trim(),
-              phone: dialog.querySelector("#af-phone").value.trim(),
+              full_name,
+              pi_or_group,
+              department_or_role,
+              phone,
             });
             applySnapshot(snapshot);
             closeModal();
@@ -2913,8 +2938,8 @@ function openAddUserModal() {
           <input id="au-dept" type="text" placeholder="e.g., PhD Student / Scientific Officer" />
         </div>
         <div class="form-field">
-          <label>Phone (optional)</label>
-          <input id="au-phone" type="text" placeholder="3943-xxxx" />
+          <label>Phone (Office: 3943xxxx or Mobile)</label>
+          <input id="au-phone" type="tel" placeholder="e.g., 3943-1234 or 9123-4567" />
         </div>
         <div class="form-field">
           <label>Billing Tier</label>
