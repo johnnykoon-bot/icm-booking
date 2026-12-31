@@ -36,6 +36,19 @@ function escapeHtml(value: unknown): string {
     .replaceAll("'", "&#39;");
 }
 
+function parseEmailList(raw: unknown): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of String(raw ?? "").split(/[,;\n]+/)) {
+    const cleaned = part.trim().toLowerCase();
+    if (cleaned && cleaned.includes("@") && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  return out;
+}
+
 function formatHKT(iso: string): string {
   try {
     return new Intl.DateTimeFormat("en-HK", {
@@ -142,6 +155,92 @@ function buildBookingEmail(
   `;
 
   return { subject: subjectMap[kind], html, text };
+}
+
+function buildStaffBookingEmail(
+  kind: "confirmed" | "cancelled",
+  data: {
+    title: string;
+    resourceName: string;
+    location: string;
+    contactPerson: string;
+    startTime: string;
+    endTime: string;
+    userName: string;
+    userEmail: string;
+    userPhone: string;
+    piOrGroup: string;
+    projectOrGrant: string;
+    billingTier: string;
+    estimatedFeeHkd: number;
+    extraDetails: Record<string, unknown>;
+    notes: string;
+  },
+) {
+  const startLabel = formatHKT(data.startTime);
+  const endLabel = formatHKT(data.endTime);
+  const subject =
+    kind === "confirmed"
+      ? `[ICM Booking] ${data.resourceName} booked by ${data.userName} (${startLabel})`
+      : `[ICM Booking Cancelled] ${data.resourceName} — ${data.userName} (${startLabel})`;
+  const heading =
+    kind === "confirmed"
+      ? "New equipment / room booking notification"
+      : "Booking cancellation notification";
+  const headerBg = kind === "confirmed" ? "#0f766e" : "#b91c1c";
+
+  const ex = data.extraDetails || {};
+  const setupParts = [
+    ex.participants ? `Participants: ${ex.participants}` : "",
+    ex.computer_setup ? "Computer setup: Yes" : "",
+    ex.provide_tea ? "Tea: Yes" : "",
+  ].filter(Boolean);
+  const setupLine = setupParts.join(" · ");
+  const feeLabel = `HK$${Number(data.estimatedFeeHkd || 0).toFixed(0)}${data.billingTier ? ` (${data.billingTier})` : ""}`;
+
+  const text = [
+    heading,
+    "",
+    data.contactPerson ? `To: ${data.contactPerson}` : "",
+    `Resource: ${data.resourceName}${data.location ? ` (${data.location})` : ""}`,
+    `Title: ${data.title}`,
+    `Start: ${startLabel}`,
+    `End: ${endLabel}`,
+    `Booked By: ${data.userName}${data.userEmail ? ` <${data.userEmail}>` : ""}`,
+    data.userPhone ? `Phone: ${data.userPhone}` : "",
+    data.piOrGroup ? `PI / Group: ${data.piOrGroup}` : "",
+    data.projectOrGrant ? `Project / Grant: ${data.projectOrGrant}` : "",
+    `Est. Fee: ${feeLabel}`,
+    setupLine ? `Room Setup: ${setupLine}` : "",
+    data.notes ? `Notes: ${data.notes}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #0f172a; max-width: 580px; margin: 0 auto;">
+      <div style="background: ${headerBg}; color: #ffffff; padding: 16px 20px; border-radius: 8px 8px 0 0;">
+        <h2 style="margin: 0; font-size: 18px;">${escapeHtml(heading)}</h2>
+      </div>
+      <div style="border: 1px solid #cbd5e1; border-top: 0; padding: 20px; border-radius: 0 0 8px 8px; background: #ffffff;">
+        <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
+          <tr><td style="padding: 6px 0; color: #475569; width: 130px;"><strong>Resource</strong></td><td>${escapeHtml(data.resourceName)}${data.location ? ` (${escapeHtml(data.location)})` : ""}</td></tr>
+          <tr><td style="padding: 6px 0; color: #475569;"><strong>Title</strong></td><td>${escapeHtml(data.title)}</td></tr>
+          <tr><td style="padding: 6px 0; color: #475569;"><strong>Start</strong></td><td>${escapeHtml(startLabel)}</td></tr>
+          <tr><td style="padding: 6px 0; color: #475569;"><strong>End</strong></td><td>${escapeHtml(endLabel)}</td></tr>
+          <tr><td style="padding: 6px 0; color: #475569;"><strong>Booked By</strong></td><td>${escapeHtml(data.userName)}${data.userEmail ? ` &lt;${escapeHtml(data.userEmail)}&gt;` : ""}</td></tr>
+          ${data.userPhone ? `<tr><td style="padding: 6px 0; color: #475569;"><strong>Phone</strong></td><td>${escapeHtml(data.userPhone)}</td></tr>` : ""}
+          ${data.piOrGroup ? `<tr><td style="padding: 6px 0; color: #475569;"><strong>PI / Group</strong></td><td>${escapeHtml(data.piOrGroup)}</td></tr>` : ""}
+          ${data.projectOrGrant ? `<tr><td style="padding: 6px 0; color: #475569;"><strong>Project / Grant</strong></td><td>${escapeHtml(data.projectOrGrant)}</td></tr>` : ""}
+          <tr><td style="padding: 6px 0; color: #475569;"><strong>Est. Fee</strong></td><td>${escapeHtml(feeLabel)}</td></tr>
+          ${setupLine ? `<tr><td style="padding: 6px 0; color: #475569;"><strong>Room Setup</strong></td><td>${escapeHtml(setupLine)}</td></tr>` : ""}
+          ${data.notes ? `<tr><td style="padding: 6px 0; color: #475569;"><strong>Notes</strong></td><td>${escapeHtml(data.notes)}</td></tr>` : ""}
+        </table>
+      </div>
+    </div>
+  `;
+
+  return { subject, html, text };
 }
 
 Deno.serve(async (req: Request) => {
@@ -280,7 +379,7 @@ Deno.serve(async (req: Request) => {
     const { data: row, error } = await adminClient
       .from("reservations")
       .select(
-        "id, title, notes, start_time, end_time, user_id, resource_id, profiles(email, full_name, pi_or_group), resources(name, location)",
+        "id, title, project_or_grant, notes, start_time, end_time, user_id, resource_id, billing_tier, estimated_fee_hkd, extra_details, profiles(email, full_name, pi_or_group, phone), resources(name, location, contact_person, contact_email, notify_contact_on_booking)",
       )
       .eq("id", reservationId)
       .single();
@@ -303,32 +402,81 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ sent: false, error: "Forbidden" }, 403);
     }
 
+    const { data: settings } = await adminClient
+      .from("system_settings")
+      .select("email_notifications_enabled")
+      .eq("id", 1)
+      .maybeSingle();
+
     const profile = Array.isArray(row.profiles) ? row.profiles[0] : row.profiles;
     const resource = Array.isArray(row.resources) ? row.resources[0] : row.resources;
-    if (!profile?.email) {
-      return jsonResponse({ sent: false, reason: "Recipient email missing" });
+    const kind = action === "booking_confirmed" ? "confirmed" : "cancelled";
+    const errors: string[] = [];
+
+    let userSent = false;
+    if (settings?.email_notifications_enabled && profile?.email) {
+      const emailContent = buildBookingEmail(kind, {
+        title: row.title,
+        resourceName: resource?.name ?? "Resource",
+        location: resource?.location ?? "",
+        startTime: row.start_time,
+        endTime: row.end_time,
+        userName: profile.full_name ?? profile.email,
+        piOrGroup: profile.pi_or_group ?? "",
+        notes: row.notes ?? "",
+      });
+
+      const userResult = await sendResendEmail({
+        apiKey: resendApiKey,
+        from: fromEmail,
+        to: [profile.email],
+        ...emailContent,
+      });
+      userSent = userResult.ok;
+      if (userResult.error) errors.push(userResult.error);
     }
 
-    const kind = action === "booking_confirmed" ? "confirmed" : "cancelled";
-    const emailContent = buildBookingEmail(kind, {
-      title: row.title,
-      resourceName: resource?.name ?? "Resource",
-      location: resource?.location ?? "",
-      startTime: row.start_time,
-      endTime: row.end_time,
-      userName: profile.full_name ?? profile.email,
-      piOrGroup: profile.pi_or_group ?? "",
-      notes: row.notes ?? "",
-    });
+    let staffSent = false;
+    const staffRecipients = resource?.notify_contact_on_booking
+      ? parseEmailList(resource.contact_email)
+      : [];
 
-    const result = await sendResendEmail({
-      apiKey: resendApiKey,
-      from: fromEmail,
-      to: [profile.email],
-      ...emailContent,
-    });
+    if (staffRecipients.length > 0) {
+      const staffContent = buildStaffBookingEmail(kind, {
+        title: row.title,
+        resourceName: resource?.name ?? "Resource",
+        location: resource?.location ?? "",
+        contactPerson: resource?.contact_person ?? "",
+        startTime: row.start_time,
+        endTime: row.end_time,
+        userName: profile?.full_name ?? profile?.email ?? "Researcher",
+        userEmail: profile?.email ?? "",
+        userPhone: profile?.phone ?? "",
+        piOrGroup: profile?.pi_or_group ?? "",
+        projectOrGrant: row.project_or_grant ?? "",
+        billingTier: row.billing_tier ?? "",
+        estimatedFeeHkd: Number(row.estimated_fee_hkd ?? 0),
+        extraDetails: (row.extra_details as Record<string, unknown>) ?? {},
+        notes: row.notes ?? "",
+      });
 
-    return jsonResponse({ sent: result.ok, error: result.error });
+      const staffResult = await sendResendEmail({
+        apiKey: resendApiKey,
+        from: fromEmail,
+        to: staffRecipients,
+        ...staffContent,
+      });
+      staffSent = staffResult.ok;
+      if (staffResult.error) errors.push(staffResult.error);
+    }
+
+    return jsonResponse({
+      sent: userSent || staffSent,
+      userSent,
+      staffSent,
+      staffRecipients,
+      errors,
+    });
   }
 
   if (action === "account_approved") {

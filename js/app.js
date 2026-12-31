@@ -149,6 +149,26 @@ function getUniqueContacts() {
   ].sort();
 }
 
+function normalizeNameTokens(text) {
+  return String(text || "")
+    .replace(/\([^)]*\)/g, " ")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .sort()
+    .join(" ");
+}
+
+function findStaffEmailByContact(contactText) {
+  const key = normalizeNameTokens(contactText);
+  if (!key) return "";
+  const match = state.profiles.find(
+    (p) => p.email && normalizeNameTokens(p.full_name) === key
+  );
+  return match ? match.email : "";
+}
+
 function compareValues(a, b, dir = "asc") {
   const aEmpty = a === null || a === undefined || a === "";
   const bEmpty = b === null || b === undefined || b === "";
@@ -1951,6 +1971,11 @@ function buildAdminResourcesHtml() {
       case "status":
         cmp = compareValues(statusRank(a.status), statusRank(b.status), dir);
         break;
+      case "notify_staff":
+        cmp =
+          compareValues(Boolean(a.notify_contact_on_booking), Boolean(b.notify_contact_on_booking), dir) ||
+          compareValues(a.contact_email || "", b.contact_email || "", "asc");
+        break;
       case "sort_order":
       default:
         cmp =
@@ -1976,15 +2001,16 @@ function buildAdminResourcesHtml() {
       </div>
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr>${thSort("adminResources", "name", "Item")}${thSort("adminResources", "category", "Category / Room")}${thSort("adminResources", "schedule", "Schedule")}${thSort("adminResources", "rate", "Rates (ICM / Non-ICM / Ext)")}${thSort("adminResources", "status", "Status")}<th>Actions</th></tr></thead>
+          <thead><tr>${thSort("adminResources", "name", "Item")}${thSort("adminResources", "category", "Category / Room")}${thSort("adminResources", "schedule", "Schedule")}${thSort("adminResources", "rate", "Rates (ICM / Non-ICM / Ext)")}${thSort("adminResources", "status", "Status")}${thSort("adminResources", "notify_staff", "Notify Staff", "desc")}<th>Actions</th></tr></thead>
           <tbody>
             ${
               sorted.length === 0
-                ? `<tr><td colspan="6" class="text-soft" style="text-align:center; padding:22px;">No equipment or rooms match "${esc(state.adminResourceSearch)}".</td></tr>`
+                ? `<tr><td colspan="7" class="text-soft" style="text-align:center; padding:22px;">No equipment or rooms match "${esc(state.adminResourceSearch)}".</td></tr>`
                 : sorted
                     .map((r) => {
                       const img = safeImageUrl(r.image_url);
                       const authCount = state.resourcePermissions.filter((p) => p.resource_id === r.id).length;
+                      const staffEmail = String(r.contact_email || "").trim();
                       return `
                         <tr>
                           <td>
@@ -1997,6 +2023,13 @@ function buildAdminResourcesHtml() {
                           <td style="font-size:12px;">${esc(formatScheduleHours(r))}<div class="form-hint">${r.requires_permission ? `Certified (${authCount})` : "Open"}</div></td>
                           <td style="font-size:12px;">${esc(formatFeeSummary(r))}</td>
                           <td>${r.status === "available" ? '<span class="badge badge-green">Available</span>' : '<span class="badge badge-red">Out of Service</span>'}</td>
+                          <td>
+                            <label class="checkbox-row" style="font-size:12px; gap:6px;">
+                              <input type="checkbox" data-res-notify="${esc(r.id)}" ${r.notify_contact_on_booking ? "checked" : ""} />
+                              <span>${r.notify_contact_on_booking ? "Email On" : "Off"}</span>
+                            </label>
+                            <div class="form-hint" style="max-width:170px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${esc(staffEmail || "No email set")}">${esc(staffEmail || "No email set")}</div>
+                          </td>
                           <td>
                             <div class="flex-gap">
                               <button class="btn btn-xs btn-secondary" data-res-edit="${esc(r.id)}" type="button">Edit</button>
@@ -2032,6 +2065,36 @@ function bindAdminResourcesEvents(root) {
     });
   }
   root.querySelector("#btn-admin-add-resource").addEventListener("click", () => openResourceEditorModal(null));
+  root.querySelectorAll("[data-res-notify]").forEach((chk) => {
+    chk.addEventListener("change", async () => {
+      const r = state.resources.find((x) => x.id === chk.dataset.resNotify);
+      if (!r) return;
+      const checked = chk.checked;
+      const autoEmail = String(r.contact_email || "").trim() || findStaffEmailByContact(r.contact_person);
+      if (checked && !autoEmail) {
+        chk.checked = false;
+        toast("Please set a Contact Staff Email in Edit first.", "warning");
+        openResourceEditorModal(r);
+        return;
+      }
+      const patch = { id: r.id, notify_contact_on_booking: checked };
+      if (checked && !String(r.contact_email || "").trim() && autoEmail) {
+        patch.contact_email = autoEmail;
+      }
+      try {
+        applySnapshot(await db.saveResource(patch));
+        renderAll();
+        toast(
+          checked
+            ? `Will email ${autoEmail} after bookings.`
+            : "Contact staff email notification turned off."
+        );
+      } catch (err) {
+        chk.checked = !checked;
+        toast(err.message, "error");
+      }
+    });
+  });
   root.querySelectorAll("[data-res-edit]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const r = state.resources.find((x) => x.id === btn.dataset.resEdit);
@@ -2517,7 +2580,12 @@ function openBookingModal({ existing = null, resourceId = null, dateYMD = null, 
             applySnapshot(res.snapshot);
             toast("Reservation updated.");
           } else {
-            const res = await db.createReservation(payload, state.systemSettings.email_notifications_enabled);
+            const bookedRes = state.resources.find((x) => x.id === draft.resource_id);
+            const shouldNotify = Boolean(
+              state.systemSettings.email_notifications_enabled ||
+                bookedRes?.notify_contact_on_booking
+            );
+            const res = await db.createReservation(payload, shouldNotify);
             applySnapshot(res.snapshot);
             toast(draft.booking_type === "maintenance" ? "Maintenance block created." : "Reservation confirmed!");
           }
@@ -2581,7 +2649,13 @@ function openReservationDetailModal(booking) {
 async function handleCancelReservation(id) {
   if (!confirm("Cancel this reservation and release the time slot?")) return;
   try {
-    const res = await db.cancelReservation(id, state.systemSettings.email_notifications_enabled);
+    const existing = state.reservations.find((r) => r.id === id);
+    const bookedRes = state.resources.find((x) => x.id === existing?.resource_id);
+    const shouldNotify = Boolean(
+      state.systemSettings.email_notifications_enabled ||
+        bookedRes?.notify_contact_on_booking
+    );
+    const res = await db.cancelReservation(id, shouldNotify);
     applySnapshot(res.snapshot);
     renderAll();
     toast("Reservation cancelled.");
@@ -2956,7 +3030,7 @@ function openResourceUsersModal(resource) {
 function openResourceEditorModal(existing) {
   const r = existing || {
     name: "", category: "instrument", sub_group: "Flow Cytometry & Bioanalysis", location: "", building: "SCE",
-    contact_person: "", description: "", usage_notes: "", color: "#0284c7", image_url: "",
+    contact_person: "", contact_email: "", notify_contact_on_booking: false, description: "", usage_notes: "", color: "#0284c7", image_url: "",
     requires_permission: true, status: "available", min_duration_mins: 60, max_duration_mins: 180,
     max_advance_days: 30, weekly_quota_hours: null, daily_quota_hours: null, max_bookings_per_day: null,
     available_days: [1, 2, 3, 4, 5, 6], open_time: "08:00", close_time: "23:00",
@@ -2969,6 +3043,10 @@ function openResourceEditorModal(existing) {
       : (r.available_days || []).join(",") === "1,2,3,4,5"
         ? "m-f"
         : "m-s";
+
+  const staffChoices = state.profiles
+    .filter((p) => p.approval_status === "approved" && (p.role === "admin" || p.user_tier === "icm_staff"))
+    .sort((a, b) => a.full_name.localeCompare(b.full_name));
 
   openModal({
     title: existing ? `Edit — ${r.name}` : "Add Equipment / Room",
@@ -2985,7 +3063,17 @@ function openResourceEditorModal(existing) {
           <select id="re-bldg"><option value="">None</option><option value="SCE" ${r.building === "SCE" ? "selected" : ""}>SCE</option><option value="RRSSB" ${r.building === "RRSSB" ? "selected" : ""}>RRSSB</option></select>
         </div>
         <div class="form-field"><label>Room / Location</label><input id="re-loc" type="text" value="${esc(r.location)}" /></div>
-        <div class="form-field"><label>Contact Staff</label><input id="re-contact" type="text" value="${esc(r.contact_person)}" /></div>
+        <div class="form-field">
+          <label>Contact Staff</label>
+          <input id="re-contact" type="text" list="re-staff-datalist" value="${esc(r.contact_person)}" placeholder="e.g., Stephen Kim (3943 6128)" />
+          <datalist id="re-staff-datalist">
+            ${staffChoices.map((p) => `<option value="${esc(p.full_name)}${p.phone ? ` (${esc(p.phone)})` : ""}"></option>`).join("")}
+          </datalist>
+        </div>
+        <div class="form-field full">
+          <label>Contact Staff Email (comma-separated for multiple)</label>
+          <input id="re-contact-email" type="text" value="${esc(r.contact_email || "")}" placeholder="e.g., staff@cuhk.edu.hk (comma-separated for multiple)" />
+        </div>
         <div class="form-field">
           <label>Operating Schedule</label>
           <select id="re-sched">
@@ -3036,6 +3124,7 @@ function openResourceEditorModal(existing) {
           <label class="checkbox-row"><input id="re-perm" type="checkbox" ${r.requires_permission ? "checked" : ""} /> Require user permission (authorized users only)</label>
           <label class="checkbox-row"><input id="re-round" type="checkbox" ${r.round_up_hour ? "checked" : ""} /> Round up hourly billing</label>
           <label class="checkbox-row"><input id="re-conf" type="checkbox" ${r.is_conference_room ? "checked" : ""} /> Conference room form</label>
+          <label class="checkbox-row"><input id="re-notify-contact" type="checkbox" ${r.notify_contact_on_booking ? "checked" : ""} /> Email contact staff on booking</label>
         </div>
         <div class="form-field full"><label>Description</label><textarea id="re-desc" rows="2">${esc(r.description)}</textarea></div>
         <div class="form-field full"><label>Usage Notes &amp; Policy</label><textarea id="re-notes" rows="2">${esc(r.usage_notes)}</textarea></div>
@@ -3121,6 +3210,14 @@ function openResourceEditorModal(existing) {
         if (file) handlePhotoFile(file);
       });
 
+      const contactInp = dialog.querySelector("#re-contact");
+      const contactEmailInp = dialog.querySelector("#re-contact-email");
+      const notifyContactChk = dialog.querySelector("#re-notify-contact");
+      contactInp.addEventListener("change", () => {
+        const matched = findStaffEmailByContact(contactInp.value);
+        if (matched) contactEmailInp.value = matched;
+      });
+
       const bunitSel = dialog.querySelector("#re-bunit");
       const rateInputs = [dialog.querySelector("#re-r1"), dialog.querySelector("#re-r2"), dialog.querySelector("#re-r3")];
       bunitSel.addEventListener("change", () => {
@@ -3151,6 +3248,18 @@ function openResourceEditorModal(existing) {
         const rawDQ = dialog.querySelector("#re-dquota").value.trim();
         const rawDC = dialog.querySelector("#re-dcount").value.trim();
         const isConf = dialog.querySelector("#re-conf").checked;
+        const contactPerson = dialog.querySelector("#re-contact").value.trim();
+        let contactEmail = contactEmailInp.value.trim();
+        const notifyContact = notifyContactChk.checked;
+        if (notifyContact && !contactEmail) {
+          contactEmail = findStaffEmailByContact(contactPerson);
+          if (contactEmail) contactEmailInp.value = contactEmail;
+        }
+        if (notifyContact && !contactEmail) {
+          toast("Please enter a Contact Staff Email before enabling booking emails.", "error");
+          contactEmailInp.focus();
+          return;
+        }
         const r1 = Number(dialog.querySelector("#re-r1").value) || 0;
         const r2 = Number(dialog.querySelector("#re-r2").value) || 0;
         const r3 = Number(dialog.querySelector("#re-r3").value) || 0;
@@ -3165,7 +3274,9 @@ function openResourceEditorModal(existing) {
           sub_group: dialog.querySelector("#re-group").value,
           building: dialog.querySelector("#re-bldg").value,
           location: dialog.querySelector("#re-loc").value.trim(),
-          contact_person: dialog.querySelector("#re-contact").value.trim(),
+          contact_person: contactPerson,
+          contact_email: contactEmail,
+          notify_contact_on_booking: notifyContact,
           image_url: dialog.querySelector("#re-img").value.trim(),
           color: sanitizeHexColor(dialog.querySelector("#re-color").value),
           status: dialog.querySelector("#re-status").value,
